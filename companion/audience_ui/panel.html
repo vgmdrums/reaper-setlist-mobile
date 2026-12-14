@@ -17,6 +17,8 @@
   .go { background: var(--green); border-color: var(--green); color: #05140b; }
   .stop { background: var(--red); border-color: var(--red); color: #fff; }
   .warn { border-color: var(--red); color: #ff9d9d; }
+  .corners { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .corners button.on { background: var(--pink); border-color: var(--pink); color: #fff; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .row > button { flex: 1 1 130px; }
   .row > input[type=text] { flex: 4 1 220px; width: auto; }
@@ -56,7 +58,12 @@
     <label class="check"><input type="checkbox" data-screen="chat">Chat messages</label>
     <label class="check"><input type="checkbox" data-screen="photos">Photos</label>
     <label class="check"><input type="checkbox" data-screen="emojis">Emojis</label>
-    <label class="check"><input type="checkbox" data-screen="qr">"Scan to join" QR code (while the show is open)</label>
+    <label class="check"><input type="checkbox" data-screen="qr">"Scan to join" QR code</label>
+    <p class="hint">Where the QR code goes:</p>
+    <div class="corners">
+      <button data-corner="tl">↖ Top left</button><button data-corner="tr">Top right ↗</button>
+      <button data-corner="bl">↙ Bottom left</button><button data-corner="br">Bottom right ↘</button>
+    </div>
     <button id="testBtn">Send a test to the screen</button>
   </section>
 
@@ -162,6 +169,10 @@ function render(s) {
   $("hideBtn").className = "big " + (s.screen.hidden ? "stop" : "");
   document.querySelectorAll("[data-server]").forEach(c => c.checked = !!s.server[c.dataset.server]);
   document.querySelectorAll("[data-screen]").forEach(c => c.checked = !!s.screen[c.dataset.screen]);
+  document.querySelectorAll("[data-corner]").forEach(b => {
+    const on = b.dataset.corner === (s.screen.qr_pos || "br");
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+  });
   $("unblockBtn").textContent = "Unblock everyone (" + (s.server.blocked || 0) + ")";
   if (document.activeElement !== $("words") && !$("words").dataset.dirty) $("words").value = (s.server.words || []).join(", ");
   $("behind").checked = !!s.video_behind;
@@ -185,6 +196,7 @@ $("hideBtn").onclick = () => send("/screen", { hidden: !state?.screen.hidden });
 document.querySelectorAll("[data-server]").forEach(c => c.onchange = () => send("/show", { [c.dataset.server]: c.checked }));
 document.querySelectorAll("[data-screen]").forEach(c => c.onchange = () => send("/screen", { [c.dataset.screen]: c.checked }));
 $("behind").onchange = () => send("/video", { behind: $("behind").checked });
+document.querySelectorAll("[data-corner]").forEach(b => b.onclick = () => send("/screen", { qr: true, qr_pos: b.dataset.corner }));
 $("testBtn").onclick = () => send("/test", {}, "Test sent to the screen");
 // two taps (a confirm() box doesn't appear inside the Android app)
 $("clearBtn").onclick = () => {

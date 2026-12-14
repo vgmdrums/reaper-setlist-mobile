@@ -8,7 +8,7 @@ the control page (/audience-panel): open/close the show, hide the screen, remove
 """
 import base64, hashlib, io, json, os, secrets, sys, threading, time, urllib.error, urllib.request
 from collections import OrderedDict, deque
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
@@ -51,7 +51,7 @@ class Audience:
                         stored = json.load(f)
                 except (OSError, ValueError):
                     stored = {}
-                screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True}
+                screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br"}
                 screen.update(stored.get("screen") or {})
                 self._cfg = {"url": stored.get("url", ""), "key": stored.get("key", ""),
                              "admin_key": stored.get("admin_key") or secrets.token_urlsafe(24),
@@ -226,6 +226,7 @@ class ScreenChange(BaseModel):
     photos: Optional[bool] = None
     emojis: Optional[bool] = None
     qr: Optional[bool] = None
+    qr_pos: Optional[Literal["tl", "tr", "bl", "br"]] = None
 
 
 class VideoChange(BaseModel):
@@ -255,6 +256,10 @@ def register(app, valid_token):
         if request.headers.get("x-device-id") not in pairing.get_admin_device_ids():
             raise HTTPException(403, "Only an admin device can run the audience screen")
 
+    # changes when an update brings a new overlay page, so the one already open in OBS reloads itself
+    with open(os.path.join(UI_DIR, "overlay.html"), "rb") as f:
+        page_stamp = hashlib.sha256(f.read()).hexdigest()[:12]
+
     local = APIRouter(dependencies=[Depends(require_local)])
     control = APIRouter(prefix="/audience", dependencies=[Depends(require_control)])
 
@@ -268,7 +273,7 @@ def register(app, valid_token):
         with hub.lock:
             fresh = [e for e in hub.events if after >= 0 and e["seq"] > after]
             return {"seq": hub.seq, "events": fresh, "screen": hub.cfg["screen"],
-                    "open": bool(hub.server.get("open")), "join_url": hub.cfg["join_url"]}
+                    "open": bool(hub.server.get("open")), "join_url": hub.cfg["join_url"], "page": page_stamp}
 
     @local.get("/overlay/photo/{item_id}")
     def overlay_photo(item_id: int):

@@ -35,6 +35,11 @@
   #qr { position: absolute; right: 3vmin; bottom: 3vmin; width: 19vmin; padding: 1.2vmin; border-radius: 1.6vmin;
         background: #fff; text-align: center; color: #14101c; font-weight: 900; font-size: 2vmin; line-height: 1.2; }
   #qr img { display: block; width: 100%; }
+  #qr.tl, #qr.tr { bottom: auto; top: 3vmin; }
+  #qr.tl, #qr.bl { right: auto; left: 3vmin; }
+  /* keep the chat and the photos clear of the code's corner */
+  body[data-qr="bl"] #chat { bottom: 32vmin; max-height: 56vmin; }
+  body[data-qr="tr"] .shot { top: 32vmin; }
   .hide { display: none !important; }
 </style>
 </head>
@@ -46,7 +51,7 @@
 <script>
 const CHAT_MAX = 6, CHAT_MS = 25000, PHOTO_MS = 8000, EMOJI_MAX = 90;
 const $ = id => document.getElementById(id);
-let seq = -1, screen = {}, joinUrl = "", photoQueue = [], showing = null, photoTimer = 0;
+let page = "", seq = -1, screen = {}, joinUrl = "", photoQueue = [], showing = null, photoTimer = 0;
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
@@ -117,12 +122,16 @@ function apply(data) {
   $("chat").classList.toggle("hide", screen.hidden || !screen.chat);
   $("emojis").classList.toggle("hide", screen.hidden || !screen.emojis);
   $("photos").classList.toggle("hide", screen.hidden || !screen.photos);
-  $("qr").classList.toggle("hide", screen.hidden || !screen.qr || !data.open);
+  const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr;
+  $("qr").className = corner + (showQr ? "" : " hide");
+  document.body.dataset.qr = showQr ? corner : "";
   if (data.join_url !== joinUrl) { joinUrl = data.join_url; $("qr").querySelector("img").src = "/overlay/qr.svg?u=" + encodeURIComponent(joinUrl); }
 }
 async function poll() {
   try {
     const data = await (await fetch("/overlay/feed?after=" + seq, { cache: "no-store" })).json();
+    if (page && data.page !== page) return location.reload();     // the companion was updated: load the new page
+    page = data.page;
     apply(data);
     if (seq >= 0) data.events.forEach(handle);
     seq = data.seq;
