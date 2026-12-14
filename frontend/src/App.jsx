@@ -1474,7 +1474,7 @@ function DeviceSettings({ ds, canControl, onAudience }) {
               {onAudience && (<>
               <div className="settings-section-title">AUDIENCE</div>
               <button className="aud-open-btn" onClick={() => { closeSettings(); onAudience(); }}>Audience screen controls</button>
-              <p className="sd-hint">Chat, emojis and photos from the audience web page, shown over your video in OBS.</p>
+              <p className="sd-hint">Chat, emojis and photos from your Discord channel, shown over your video in OBS.</p>
               </>)}
               <div className="settings-section-title">DISPLAY</div>
               <div className="settings-zoom">

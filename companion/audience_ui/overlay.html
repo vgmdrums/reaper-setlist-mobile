@@ -13,6 +13,8 @@
          background: rgba(10, 8, 14, .78); border-left: .7vmin solid #ec4899; font-size: 2.9vmin; line-height: 1.3;
          overflow-wrap: anywhere; animation: msg-in .35s cubic-bezier(.2, 1.3, .4, 1) both; transition: opacity .6s; }
   .msg b { color: #ff77c0; margin-right: 1vmin; }
+  .msg img { height: 3.6vmin; width: auto; vertical-align: -.8vmin; }
+  .float img { height: 8vmin; width: auto; display: block; }
   .msg.gone { opacity: 0; }
   @keyframes msg-in { from { opacity: 0; transform: translateX(-6vmin); } }
   .float { position: absolute; bottom: -8vmin; font-size: 7vmin; line-height: 1; will-change: transform, opacity;
@@ -26,7 +28,7 @@
   .shot { position: absolute; right: 3vmin; top: 4vmin; width: 40vmin; padding: 1.4vmin 1.4vmin 0; background: #fff;
           border-radius: 1.2vmin; box-shadow: 0 1vmin 4vmin rgba(0, 0, 0, .55); transform: rotate(var(--tilt));
           animation: pop .5s cubic-bezier(.2, 1.4, .4, 1) both; }
-  .shot img { display: block; width: 100%; max-height: 46vmin; object-fit: cover; border-radius: .6vmin; }
+  .shot img, .shot video { display: block; width: 100%; max-height: 46vmin; object-fit: cover; border-radius: .6vmin; }
   .shot div { color: #14101c; text-align: center; font-weight: 800; font-size: 3vmin; padding: 1vmin 0 1.3vmin;
               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .shot.out { animation: out .45s ease-in forwards; }
@@ -47,7 +49,7 @@
   <div id="chat"></div>
   <div id="emojis"></div>
   <div id="photos"></div>
-  <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE SHOW</div>
+  <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
 <script>
 const CHAT_MAX = 6, CHAT_MS = 25000, PHOTO_MS = 8000, EMOJI_MAX = 90;
 const $ = id => document.getElementById(id);
@@ -56,10 +58,21 @@ let page = "", seq = -1, screen = {}, joinUrl = "", photoQueue = [], showing = n
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
 function dropMsg(m) { m.classList.add("gone"); setTimeout(() => m.remove(), 600); }
+// text, with the server's own emojis as pictures (everything goes in as text, never as markup)
+function fill(node, parts) {
+  for (const p of parts) {
+    if (!p.img) { node.append(document.createTextNode(p.t)); continue; }
+    const img = el("img");
+    img.src = p.img; img.alt = p.t;
+    node.append(img);
+  }
+}
 function addChat(ev) {
   const m = el("div", "msg");
   m.dataset.id = ev.id;
-  m.append(el("b", "", ev.name), document.createTextNode(ev.text));
+  const body = el("span");
+  fill(body, ev.parts);
+  m.append(el("b", "", ev.name), body);
   $("chat").append(m);
   while ($("chat").children.length > CHAT_MAX) $("chat").firstChild.remove();
   setTimeout(() => dropMsg(m), CHAT_MS);
@@ -67,7 +80,8 @@ function addChat(ev) {
 function addEmoji(ev) {
   for (let i = 0; i < Math.min(ev.n || 1, 10); i++) {
     if ($("emojis").children.length >= EMOJI_MAX) return;
-    const e = el("div", "float", ev.emoji);
+    const e = el("div", "float", ev.img ? null : ev.emoji);
+    if (ev.img) { const img = el("img"); img.src = ev.img; img.alt = ""; e.append(img); }
     e.style.left = (35 + Math.random() * 58) + "vw";
     e.style.setProperty("--sway", (Math.random() * 8 - 4) + "vmin");
     e.style.setProperty("--t", (3.6 + Math.random() * 1.8) + "s");
@@ -83,11 +97,11 @@ function nextPhoto() {
   if (old) { old.classList.add("out"); setTimeout(() => old.remove(), 450); showing = null; }
   const ev = photoQueue.shift();
   if (!ev) return;
-  const card = el("div", "shot"), img = el("img"), name = el("div", "", ev.name);
+  const card = el("div", "shot"), img = el(ev.video ? "video" : "img"), name = el("div", "", ev.name);
+  if (ev.video) { img.muted = img.autoplay = img.loop = img.playsInline = true; }
   card.dataset.id = ev.id;
   card.style.setProperty("--tilt", (Math.random() * 6 - 3) + "deg");
-  img.alt = "";
-  img.src = "/overlay/photo/" + ev.id + "?v=" + ev.seq;
+  img.src = "/overlay/media/" + ev.id + "?v=" + ev.seq;
   img.onerror = () => { if (showing === card) nextPhoto(); };
   card.append(img, name);
   $("photos").append(card);
@@ -103,11 +117,16 @@ function clearAll() {
 function remove(id) {
   photoQueue = photoQueue.filter(p => p.id !== id);
   document.querySelectorAll('.msg[data-id="' + id + '"]').forEach(e => e.remove());
-  if (showing && showing.dataset.id === String(id)) { showing.remove(); showing = null; nextPhoto(); }
+  if (showing && showing.dataset.id === id) { showing.remove(); showing = null; nextPhoto(); }
 }
 function handle(ev) {
   if (ev.type === "clear") return clearAll();
   if (ev.type === "remove") return remove(ev.id);
+  if (ev.type === "edit") {
+    const body = document.querySelector('.msg[data-id="' + ev.id + '"] span');
+    if (body) { body.replaceChildren(); fill(body, ev.parts); }
+    return;
+  }
   if (screen.hidden) return;
   if (ev.type === "chat" && screen.chat) addChat(ev);
   else if (ev.type === "emoji" && screen.emojis) addEmoji(ev);
@@ -122,10 +141,10 @@ function apply(data) {
   $("chat").classList.toggle("hide", screen.hidden || !screen.chat);
   $("emojis").classList.toggle("hide", screen.hidden || !screen.emojis);
   $("photos").classList.toggle("hide", screen.hidden || !screen.photos);
-  const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr;
+  const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr && !!data.join_url;
   $("qr").className = corner + (showQr ? "" : " hide");
   document.body.dataset.qr = showQr ? corner : "";
-  if (data.join_url !== joinUrl) { joinUrl = data.join_url; $("qr").querySelector("img").src = "/overlay/qr.svg?u=" + encodeURIComponent(joinUrl); }
+  if (data.join_url && data.join_url !== joinUrl) { joinUrl = data.join_url; $("qr").querySelector("img").src = "/overlay/qr.svg?u=" + encodeURIComponent(joinUrl); }
 }
 async function poll() {
   try {

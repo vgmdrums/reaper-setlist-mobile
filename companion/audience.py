@@ -1,30 +1,104 @@
 """
-Audience interaction ("Lame Genie Live").
+Audience interaction, through the band's Discord server.
 
-The audience uses a public web page (GitHub Pages) that writes chat, emojis and photos into a Supabase database.
-This module reads them back with the band's admin key and serves them to a see-through page on this PC only
+Fans post in one channel (messages, photos, GIFs, emojis, reactions). A bot, whose token stays on this PC, reads
+that channel over Discord's REST API, and the companion serves what it finds to a see-through page on this PC only
 (http://127.0.0.1:<port>/overlay), added in OBS as a Browser Source over the REAPER video window. It also serves
 the control page (/audience-panel): open/close the show, hide the screen, remove or block, and first-time setup.
+
+Nothing is posted, changed or deleted in Discord. "Remove" and "Block" here only concern what goes on screen;
+a message deleted in Discord leaves the screen too.
 """
-import base64, hashlib, io, json, os, secrets, sys, threading, time, urllib.error, urllib.request
+import hashlib, io, json, os, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 import pairing
 import video_window
 
-DEFAULT_JOIN_URL = "https://kyleonkit.github.io/lamegenie/"
+API = "https://discord.com/api/v10"
+AGENT = "DiscordBot (setlist-audience-screen, 1.0)"
 UI_DIR = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "audience_ui")
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
-FRESH_SECONDS = 30          # older than this when it first arrives (e.g. the app just started): don't put it on screen
+FRESH_SECONDS = 45                  # older than this when first seen (e.g. the app just started): not for the screen
+OPEN_HOURS = 8
+MAX_MEDIA = 12 * 1024 * 1024
+MEDIA_HOSTS = ("cdn.discordapp.com", ".discordapp.net", "media.tenor.com", ".giphy.com")
+# bot permissions asked for: View Channel, Read Message History, Create Invite
+BOT_PERMISSIONS = (1 << 10) | (1 << 16) | 1
+MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
+
+# one emoji: a flag, a keycap, or a picture with its skin tone / variation / joined parts
+_BASE = "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u231A\u231B\u23E9-\u23FA\u203C\u2049]"
+_MOD = "(?:\uFE0F|[\U0001F3FB-\U0001F3FF]|[\U000E0020-\U000E007F])*"
+UNICODE_EMOJI = re.compile(
+    f"(?:[\U0001F1E6-\U0001F1FF]{{2}}|[0-9#*]\uFE0F?\u20E3|{_BASE}{_MOD}(?:\u200D{_BASE}{_MOD})*)")
+CUSTOM_EMOJI = re.compile(r"<(a?):(\w+):(\d+)>")
 
 
 def _config_path() -> str:
     return os.path.join(os.path.dirname(pairing.CONFIG_FILE), "audience.json")
+
+
+def custom_emoji_url(emoji_id: str, animated: bool) -> str:
+    return f"https://cdn.discordapp.com/emojis/{emoji_id}.{'gif' if animated else 'png'}?size=96"
+
+
+def allowed_media(url: str) -> bool:
+    """Only fetch pictures from Discord's own servers and the GIF sites it embeds."""
+    p = urllib.parse.urlparse(url)
+    host = (p.hostname or "").lower()
+    if p.scheme != "https" and host != "127.0.0.1":
+        return False
+    return any(host == h or (h.startswith(".") and host.endswith(h)) for h in MEDIA_HOSTS)
+
+
+def age_of(message: dict) -> float:
+    return time.time() - datetime.fromisoformat(message["timestamp"].replace("Z", "+00:00")).timestamp()
+
+
+def from_a_person(message: dict) -> bool:
+    """Not a bot, a webhook, or one of Discord's own "joined the server" style notes."""
+    return (not (message.get("author") or {}).get("bot") and not message.get("webhook_id")
+            and message.get("type", 0) in (0, 19))
+
+
+class DiscordError(Exception):
+    def __init__(self, message: str, status: int = 0, retry_after: float = 0):
+        super().__init__(message)
+        self.status, self.retry_after = status, retry_after
+
+
+def discord(token: str, path: str, body: Optional[dict] = None):
+    req = urllib.request.Request(
+        API + path, data=None if body is None else json.dumps(body).encode(),
+        headers={"Authorization": f"Bot {token}", "User-Agent": AGENT, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        try:
+            data = json.loads(e.read())
+        except (ValueError, OSError):
+            data = {}
+        if e.code == 401:
+            raise DiscordError("Discord rejected the bot token. Paste it again (Developer Portal, Bot, Reset Token).", 401)
+        if e.code == 403:
+            raise DiscordError("The bot isn't allowed to do that in this channel: give it View Channel, "
+                               "Read Message History and Create Invite.", 403)
+        if e.code == 404:
+            raise DiscordError("That channel doesn't exist any more: choose it again.", 404)
+        if e.code == 429:
+            raise DiscordError("Discord asked us to slow down.", 429, float(data.get("retry_after") or 5))
+        raise DiscordError(f"Discord error {e.code}: {data.get('message', '')}", e.code)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise DiscordError(f"can't reach Discord ({getattr(e, 'reason', e)})")
 
 
 class Audience:
@@ -32,14 +106,16 @@ class Audience:
         self.lock = threading.RLock()
         self._cfg = None
         self.status, self.message = "setup", "Not set up yet"
-        self.server = {"open": False, "chat_on": True, "photos_on": True, "emojis_on": True, "words": [], "blocked": 0}
-        self.items = OrderedDict()          # id -> chat / photo / emoji row (newest last), for the control page
-        self.photos = OrderedDict()         # id -> JPEG bytes
+        self.items = OrderedDict()          # key -> what's been posted (newest last), for the control page
+        self.media = OrderedDict()          # key -> (bytes, content type)
         self.events = deque(maxlen=400)     # what the overlay hasn't necessarily seen yet
         self.seq = int(time.time() * 1000)  # keeps growing across restarts, so an open overlay just carries on
-        self.removed = set()                # taken off the screen here: never show again, even if the database missed it
-        self.last_id = -1
+        self.seen = OrderedDict()           # message id -> what it looked like last time
+        self.names = {}                     # user id -> name in the server
+        self.removed = set()                # keys taken off the screen here: never again
+        self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
+        self.downloads = ThreadPoolExecutor(max_workers=3)
 
     # ── settings on this PC ──────────────────────────────────────────────────
     @property
@@ -53,60 +129,30 @@ class Audience:
                     stored = {}
                 screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br"}
                 screen.update(stored.get("screen") or {})
-                self._cfg = {"url": stored.get("url", ""), "key": stored.get("key", ""),
-                             "admin_key": stored.get("admin_key") or secrets.token_urlsafe(24),
-                             "join_url": stored.get("join_url") or DEFAULT_JOIN_URL, "screen": screen,
-                             "video_behind": bool(stored.get("video_behind"))}
-                if not stored.get("admin_key"):
-                    self.save()
+                join = stored.get("join_url", "")
+                self._cfg = {
+                    "token": stored.get("token", ""), "guild_id": stored.get("guild_id", ""),
+                    "guild_name": stored.get("guild_name", ""), "channel_id": stored.get("channel_id", ""),
+                    "channel_name": stored.get("channel_name", ""),
+                    "join_url": "" if "kyleonkit.github.io" in join else join,     # (the old web page)
+                    "open_until": float(stored.get("open_until") or 0),
+                    "words": list(stored.get("words") or []), "blocked": dict(stored.get("blocked") or {}),
+                    "screen": screen, "video_behind": bool(stored.get("video_behind")),
+                }
             return self._cfg
 
     def save(self):
         with self.lock:
             tmp = _config_path() + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._cfg, f, indent=2)
+                json.dump(self.cfg, f, indent=2)
             os.replace(tmp, _config_path())
 
     def configured(self) -> bool:
-        return bool(self.cfg["url"] and self.cfg["key"])
+        return bool(self.cfg["token"] and self.cfg["channel_id"])
 
-    # ── the database ─────────────────────────────────────────────────────────
-    def rpc(self, fn: str, args: dict):
-        req = urllib.request.Request(
-            f"{self.cfg['url']}/rest/v1/rpc/{fn}", data=json.dumps(args).encode(), method="POST",
-            headers={"apikey": self.cfg["key"], "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=10) as r:
-                body = r.read()
-        except urllib.error.HTTPError as e:
-            try:
-                msg = json.loads(e.read()).get("message") or str(e)
-            except (ValueError, AttributeError):
-                msg = str(e)
-            raise RuntimeError(msg) from None
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            raise RuntimeError(f"can't reach the database ({getattr(e, 'reason', e)})") from None
-        return json.loads(body) if body.strip() else None
-
-    def admin(self, fn: str, **args):
-        """A band-only call, with errors turned into something the control page can show."""
-        if not self.configured():
-            raise HTTPException(400, "Set up the database first (on the PC).")
-        try:
-            return self.rpc(fn, {"p_key": self.cfg["admin_key"], **args})
-        except RuntimeError as e:
-            raise HTTPException(502, self.explain(str(e)))
-
-    @staticmethod
-    def explain(msg: str) -> str:
-        if "Could not find the function" in msg or "does not exist" in msg or "schema cache" in msg:
-            return "The database isn't set up: run the setup SQL in Supabase."
-        if "not allowed" in msg:
-            return "The database has a different admin key: copy the setup SQL again and run it in Supabase."
-        if "Invalid API key" in msg or "No API key" in msg:
-            return "Supabase rejected the key: paste the publishable (anon) key."
-        return msg
+    def is_open(self) -> bool:
+        return self.cfg["open_until"] > time.time()
 
     # ── what goes to the screen ──────────────────────────────────────────────
     def emit(self, event: dict):
@@ -114,56 +160,206 @@ class Audience:
             self.seq += 1
             self.events.append({**event, "seq": self.seq})
 
-    def take(self, row: dict, show: bool):
-        """Keep one new database row, and put it on screen if it's fresh."""
-        item = {"id": row["id"], "kind": row["kind"], "name": row["name"], "device": row["device"],
-                "n": row.get("n", 1), "at": time.time() - row.get("age", 0)}
-        if row["kind"] == "photo":
-            try:
-                self.photos[row["id"]] = base64.b64decode(row["body"], validate=True)
-            except ValueError:
-                return
-        else:
-            item["text"] = row["body"]
-        self.items[row["id"]] = item
-        while len(self.items) > 150:
-            old, _ = self.items.popitem(last=False)
-            self.photos.pop(old, None)
-        if not show or row.get("age", 0) > FRESH_SECONDS:
-            return
-        if row["kind"] == "chat":
-            self.emit({"type": "chat", "id": row["id"], "name": row["name"], "text": row["body"]})
-        elif row["kind"] == "emoji":
-            self.emit({"type": "emoji", "id": row["id"], "name": row["name"], "emoji": row["body"], "n": row.get("n", 1)})
-        else:
-            self.emit({"type": "photo", "id": row["id"], "name": row["name"]})
+    def clean(self, text: str) -> str:
+        for word in self.cfg["words"]:
+            if word.strip():
+                text = re.sub(re.escape(word.strip()), "***", text, flags=re.IGNORECASE)
+        return text
 
-    def forget(self, ids: List[int]):
+    def add_item(self, key: str, item: dict):
         with self.lock:
-            for i in ids:
-                self.removed.add(i)
-                self.items.pop(i, None)
-                self.photos.pop(i, None)
-                self.emit({"type": "remove", "id": i})
+            self.items[key] = item
+            while len(self.items) > 150:
+                old, _ = self.items.popitem(last=False)
+                self.media.pop(old, None)
+
+    def drop(self, keys: List[str]):
+        with self.lock:
+            for key in keys:
+                self.items.pop(key, None)
+                self.media.pop(key, None)
+                self.emit({"type": "remove", "id": key})
+
+    def name_of(self, author: dict) -> str:
+        """Their name in this server."""
+        uid = author["id"]
+        if uid not in self.names:
+            nick = ""
+            try:
+                nick = discord(self.cfg["token"], f"/guilds/{self.cfg['guild_id']}/members/{uid}").get("nick") or ""
+            except DiscordError:
+                pass                          # left the server, or a hiccup: their account name will do
+            self.names[uid] = nick or author.get("global_name") or author.get("username") or "Someone"
+        return self.clean(self.names[uid])[:28]
+
+    def readable(self, message: dict) -> str:
+        """Discord's markup, as something fit for a screen."""
+        text = message.get("content") or ""
+        for user in message.get("mentions") or []:
+            shown = self.names.get(user["id"]) or user.get("global_name") or user.get("username") or "someone"
+            text = re.sub(f"<@!?{user['id']}>", "@" + shown.replace("\\", ""), text)
+        text = re.sub(r"<@&\d+>", "@role", text)
+        text = re.sub(r"<#\d+>", "#channel", text)
+        text = re.sub(r"<t:\d+(?::\w)?>", "", text)
+        text = re.sub(r"\|\|.*?\|\|", "▮▮▮", text, flags=re.DOTALL)          # spoilers stay spoilers
+        text = re.sub(r"\[([^\]]+)\]\(<?https?://[^)]+\)", r"\1", text)
+        text = re.sub(r"<?https?://\S+>?", "", text)
+        text = re.sub(r"(\*\*|__|~~|`+)", "", text)
+        text = re.sub(r"^\s*(?:>{1,3}|#{1,3}|-#)\s+", "", text, flags=re.MULTILINE)
+        return self.clean(" ".join(text.split()))[:180]
+
+    @staticmethod
+    def only_emojis(text: str) -> list:
+        """The emojis of a message that is nothing else, or []."""
+        found = [{"img": custom_emoji_url(m[3], bool(m[1]))} for m in CUSTOM_EMOJI.finditer(text)]
+        rest = CUSTOM_EMOJI.sub("", text)
+        found += [{"emoji": e} for e in UNICODE_EMOJI.findall(rest)]
+        return found if found and not UNICODE_EMOJI.sub("", rest).strip() else []
+
+    @staticmethod
+    def parts(text: str) -> list:
+        """Text with the server's own emojis as pictures."""
+        out, last = [], 0
+        for m in CUSTOM_EMOJI.finditer(text):
+            if m.start() > last:
+                out.append({"t": text[last:m.start()]})
+            out.append({"img": custom_emoji_url(m[3], bool(m[1])), "t": f":{m[2]}:"})
+            last = m.end()
+        if last < len(text):
+            out.append({"t": text[last:]})
+        return out
+
+    @staticmethod
+    def pictures(message: dict) -> list:
+        """(url, kind) for the photos, GIFs and stickers of a message."""
+        found = []
+        for a in message.get("attachments") or []:
+            kind = (a.get("content_type") or "").split(";")[0]
+            if not kind.startswith("image/") or a.get("filename", "").startswith("SPOILER_"):
+                continue
+            url = a.get("proxy_url") or a.get("url") or ""
+            if url and kind != "image/gif":          # a screen-sized copy (and iPhone formats become viewable)
+                url += ("&" if "?" in url else "?") + "format=webp"
+                w, h = a.get("width") or 0, a.get("height") or 0
+                if max(w, h) > 1200:
+                    k = 1200 / max(w, h)
+                    url += f"&width={int(w * k)}&height={int(h * k)}"
+            found.append((url, "image"))
+        for e in message.get("embeds") or []:
+            if e.get("type") == "gifv" and (e.get("video") or {}).get("url"):
+                found.append((e["video"].get("proxy_url") or e["video"]["url"], "video"))
+            elif e.get("type") == "image" and (e.get("thumbnail") or {}).get("url"):
+                found.append((e["thumbnail"].get("proxy_url") or e["thumbnail"]["url"], "image"))
+        for s in message.get("sticker_items") or []:
+            ext = {1: "png", 2: "png", 4: "gif"}.get(s.get("format_type"))
+            if ext:
+                found.append((f"https://media.discordapp.net/stickers/{s['id']}.{ext}?size=320", "image"))
+        return [(u, k) for u, k in found if u and allowed_media(u)][:4]
+
+    def fetch_picture(self, key: str, url: str, item: dict, show: bool):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": AGENT})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                if not allowed_media(r.geturl()):
+                    return
+                ctype = r.headers.get_content_type()
+                data = r.read(MAX_MEDIA + 1)
+        except (urllib.error.URLError, OSError, ValueError):
+            return
+        video = ctype == "video/mp4"
+        if len(data) > MAX_MEDIA or not (video or (ctype.startswith("image/") and "svg" not in ctype)):
+            return
+        with self.lock:
+            if key in self.removed or item["msg"] not in self.seen:
+                return                                       # removed or deleted while it was downloading
+            self.media[key] = (data, ctype)
+            self.add_item(key, {**item, "video": video})
+            if show and self.is_open():
+                self.emit({"type": "photo", "id": key, "name": item["name"], "video": video})
+
+    def queue_pictures(self, message: dict, show: bool, skip: int = 0):
+        author = message["author"]
+        base = {"msg": message["id"], "user": author["id"], "name": self.name_of(author),
+                "at": time.time() - age_of(message), "kind": "photo", "text": ""}
+        for n, (url, _kind) in list(enumerate(self.pictures(message), 1))[skip:]:
+            self.downloads.submit(self.fetch_picture, f"{message['id']}-{n}", url, base, show)
+
+    def take(self, message: dict, show: bool):
+        """A message seen for the first time."""
+        if not from_a_person(message) or message["author"]["id"] in self.cfg["blocked"]:
+            return
+        mid, age = message["id"], age_of(message)
+        show = show and age < FRESH_SECONDS and self.is_open()
+        name = self.name_of(message["author"])
+        emojis = self.only_emojis(message.get("content") or "")
+        if emojis:
+            if show:
+                for e in emojis[:6]:
+                    self.emit({"type": "emoji", "name": name, "n": max(3, 12 // len(emojis)) if len(emojis) < 4 else 3, **e})
+        else:
+            text = self.readable(message)
+            if text:
+                self.add_item(mid, {"msg": mid, "user": message["author"]["id"], "name": name, "at": time.time() - age,
+                                    "kind": "chat", "text": CUSTOM_EMOJI.sub(r":\2:", text)})
+                if show:
+                    self.emit({"type": "chat", "id": mid, "name": name, "parts": self.parts(text)})
+        if self.pictures(message):
+            self.queue_pictures(message, show)
+
+    def update(self, message: dict, record: dict):
+        """A message seen before: new reactions float up, edits replace the text, late GIF previews get fetched."""
+        if not from_a_person(message) or message["author"]["id"] in self.cfg["blocked"]:
+            return
+        mid = message["id"]
+        for r in message.get("reactions") or []:
+            e = r.get("emoji") or {}
+            ident = e.get("id") or e.get("name")
+            more = r.get("count", 0) - record["reactions"].get(ident, 0)
+            if more > 0 and self.is_open():
+                pic = {"img": custom_emoji_url(e["id"], e.get("animated", False))} if e.get("id") else {"emoji": ident}
+                self.emit({"type": "emoji", "name": "", "n": min(more, 10), **pic})
+        if (message.get("content") or "") != record["content"] and mid in self.items:
+            text = self.readable(message)
+            with self.lock:
+                self.items[mid]["text"] = CUSTOM_EMOJI.sub(r":\2:", text)
+            self.emit({"type": "edit", "id": mid, "parts": self.parts(text)})
+        if len(self.pictures(message)) > record["pictures"]:      # Discord adds GIF previews a moment after posting
+            self.queue_pictures(message, age_of(message) < FRESH_SECONDS, skip=record["pictures"])
+
+    def remember(self, message: dict) -> dict:
+        return {"content": message.get("content") or "", "pictures": len(self.pictures(message)),
+                "reactions": {(r["emoji"].get("id") or r["emoji"].get("name")): r.get("count", 0)
+                              for r in message.get("reactions") or []}}
 
     def poll_once(self):
-        first = self.last_id < 0
-        after = -1 if first else max(0, self.last_id - 20)    # a little overlap: ids can commit out of order
-        with self.lock:
-            have = [i for i in (*self.items, *self.removed) if i > after]
-        url = self.cfg["url"]
-        data = self.rpc("lg_mod_feed", {"p_key": self.cfg["admin_key"], "p_after": after, "p_have": have})
-        with self.lock:
-            if url != self.cfg["url"]:
-                return                                        # the database was changed while we were asking
-            self.server = {k: data.get(k) for k in ("open", "chat_on", "photos_on", "emojis_on", "words", "blocked")}
-            top = self.last_id
-            for row in data.get("items") or []:
-                top = max(top, row["id"])
-                if row["id"] not in self.items and row["id"] not in self.removed:
-                    self.take(row, show=not first)
-            self.last_id = max(top, 0)
-            self.status, self.message = "ok", "Connected"
+        channel = self.cfg["channel_id"]
+        batch = discord(self.cfg["token"], f"/channels/{channel}/messages?limit=50")
+        if channel != self.cfg["channel_id"]:
+            return                                           # the channel was changed while we were asking
+        present = {m["id"] for m in batch}
+        # deleted in Discord: gone from the stretch of the channel this batch covers
+        oldest = min((int(i) for i in present), default=0) if len(batch) == 50 else 0
+        for mid in [mid for mid in self.seen if mid not in present and int(mid) >= oldest]:
+            self.seen.pop(mid, None)
+            self.drop([k for k, it in list(self.items.items()) if it["msg"] == mid])
+        for message in sorted(batch, key=lambda m: int(m["id"])):
+            mid = message["id"]
+            record = self.seen.get(mid)
+            self.seen[mid] = self.remember(message)
+            if record is None:
+                self.take(message, show=self.primed)
+            elif self.primed:
+                self.update(message, record)
+        while len(self.seen) > 400:
+            self.seen.popitem(last=False)
+        self.primed = True
+        # Without the Message Content Intent, Discord hands over people's messages with everything blanked out.
+        people = [m for m in batch if from_a_person(m)]
+        if people and not any(m.get(k) for m in people for k in ("content", "attachments", "sticker_items", "embeds")):
+            self.status, self.message = "error", "Messages arrive empty: turn on Message Content Intent for the bot."
+        else:
+            self.status = "ok"
+            self.message = f"Connected to #{self.cfg['channel_name']} in {self.cfg['guild_name']}"
 
     def poll_forever(self):
         while True:
@@ -171,13 +367,14 @@ class Audience:
             try:
                 if self.configured():
                     self.poll_once()
-                    delay = 1.0 if self.server.get("open") else 4.0
+                    delay = 1.5 if self.is_open() else 5.0
                 else:
-                    self.status, self.message = "setup", "Not set up yet"
-            except RuntimeError as e:
-                self.status, self.message = "error", self.explain(str(e))
-                delay = 4.0
-            except Exception as e:                            # never let the reader thread die mid-show
+                    self.status = "setup"
+                    self.message = "Choose the channel" if self.cfg["token"] else "Not set up yet"
+            except DiscordError as e:
+                self.status, self.message = "error", str(e)
+                delay = max(e.retry_after, 15.0 if e.status in (401, 403, 404) else 4.0)
+            except Exception as e:                           # never let the reader thread die mid-show
                 self.status, self.message = "error", f"unexpected: {e}"
                 delay = 4.0
             self.wake.wait(delay)
@@ -185,8 +382,8 @@ class Audience:
 
     def reset(self):
         with self.lock:
-            self.items.clear(); self.photos.clear(); self.removed.clear()
-            self.last_id = -1
+            self.items.clear(); self.media.clear(); self.seen.clear(); self.names.clear(); self.removed.clear()
+            self.primed = False
             self.emit({"type": "clear"})
         self.wake.set()
 
@@ -214,9 +411,6 @@ def require_local(request: Request):
 
 class ShowChange(BaseModel):
     open: Optional[bool] = None
-    chat_on: Optional[bool] = None
-    photos_on: Optional[bool] = None
-    emojis_on: Optional[bool] = None
     words: Optional[List[str]] = None
 
 
@@ -233,18 +427,32 @@ class VideoChange(BaseModel):
     behind: bool
 
 
-class Setup(BaseModel):
-    url: str
-    key: str
-    join_url: str = DEFAULT_JOIN_URL
+class TokenSetup(BaseModel):
+    token: str
+
+
+class ChannelSetup(BaseModel):
+    guild_id: str
+    channel_id: str
+
+
+class LinkSetup(BaseModel):
+    join_url: str
 
 
 def _ui(name: str):
     return FileResponse(os.path.join(UI_DIR, name), headers={"Cache-Control": "no-cache"})
 
 
+def _ask(token: str, path: str, body: Optional[dict] = None):
+    try:
+        return discord(token, path, body)
+    except DiscordError as e:
+        raise HTTPException(502, str(e))
+
+
 def register(app, valid_token):
-    """Adds the overlay, the control page and their API to the app, and starts reading the database."""
+    """Adds the overlay, the control page and their API to the app, and starts reading the channel."""
 
     def require_control(request: Request):
         """The PC itself, or a paired device that is an admin."""
@@ -273,18 +481,20 @@ def register(app, valid_token):
         with hub.lock:
             fresh = [e for e in hub.events if after >= 0 and e["seq"] > after]
             return {"seq": hub.seq, "events": fresh, "screen": hub.cfg["screen"],
-                    "open": bool(hub.server.get("open")), "join_url": hub.cfg["join_url"], "page": page_stamp}
+                    "join_url": hub.cfg["join_url"], "page": page_stamp}
 
-    @local.get("/overlay/photo/{item_id}")
-    def overlay_photo(item_id: int):
-        data = hub.photos.get(item_id)
+    @local.get("/overlay/media/{key}")
+    def overlay_media(key: str):
+        data = hub.media.get(key)
         if not data:
             raise HTTPException(404)
-        return Response(data, media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff"})
+        return Response(data[0], media_type=data[1], headers={"X-Content-Type-Options": "nosniff"})
 
     @local.get("/overlay/qr.svg")
     def overlay_qr():
         import qrcode, qrcode.image.svg
+        if not hub.cfg["join_url"]:
+            raise HTTPException(404)
         buf = io.BytesIO()
         qrcode.make(hub.cfg["join_url"], image_factory=qrcode.image.svg.SvgPathImage, border=2).save(buf)
         return Response(buf.getvalue(), media_type="image/svg+xml")
@@ -297,29 +507,31 @@ def register(app, valid_token):
     @control.get("/status")
     def status(request: Request):
         cfg = hub.cfg
-        local_pc = is_local(request)
         with hub.lock:
-            items = [{k: v for k, v in it.items() if k not in ("device", "at")} | {"age": int(time.time() - it["at"])}
-                     for it in reversed(list(hub.items.values())) if it["kind"] != "emoji"][:40]
-            out = {"configured": hub.configured(), "status": hub.status, "message": hub.message, "server": hub.server,
-                   "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "local": local_pc,
-                   "video_behind": cfg["video_behind"]}
-        if local_pc:
-            out |= {"url": cfg["url"], "key": cfg["key"], "overlay_url": f"http://127.0.0.1:{request.url.port or 80}/overlay"}
+            items = [{"id": key, "kind": it["kind"], "name": it["name"], "text": it["text"],
+                      "video": it.get("video", False), "age": int(time.time() - it["at"])}
+                     for key, it in reversed(list(hub.items.items()))][:40]
+            out = {"configured": hub.configured(), "status": hub.status, "message": hub.message,
+                   "server": {"open": hub.is_open(), "words": cfg["words"], "blocked": len(cfg["blocked"])},
+                   "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items,
+                   "video_behind": cfg["video_behind"], "local": is_local(request)}
+        if out["local"]:           # the bot token itself is never sent back
+            out |= {"has_token": bool(cfg["token"]), "guild_id": cfg["guild_id"], "channel_id": cfg["channel_id"],
+                    "overlay_url": f"http://127.0.0.1:{request.url.port or 80}/overlay"}
         return out
 
-    @control.get("/photo/{item_id}")
-    def photo(item_id: int):
-        return overlay_photo(item_id)
+    @control.get("/photo/{key}")
+    def photo(key: str):
+        return overlay_media(key)
 
     @control.post("/show")
     def show(change: ShowChange):
-        args = {f"p_{k.removesuffix('_on')}": v for k, v in change.model_dump().items() if v is not None}
-        if "p_words" in args:
-            args["p_words"] = [w.strip() for w in args["p_words"] if w.strip()][:200]
-        hub.admin("lg_mod_set", **args)
         with hub.lock:
-            hub.server = {**hub.server, **{k: v for k, v in change.model_dump().items() if v is not None}}
+            if change.open is not None:
+                hub.cfg["open_until"] = time.time() + OPEN_HOURS * 3600 if change.open else 0
+            if change.words is not None:
+                hub.cfg["words"] = [w.strip() for w in change.words if w.strip()][:200]
+            hub.save()
         hub.wake.set()
         return {"status": "ok"}
 
@@ -340,39 +552,46 @@ def register(app, valid_token):
         video_window.tidy(change.behind)
         return {"status": "ok"}
 
-    @control.post("/hide/{item_id}")
-    def hide(item_id: int):
-        hub.forget([item_id])                     # off the screen first, whatever the internet is doing
-        hub.admin("lg_mod_hide", p_id=item_id)
+    @control.post("/hide/{key}")
+    def hide(key: str):
+        with hub.lock:
+            hub.removed.add(key)
+            hub.drop([key])
         return {"status": "removed"}
 
-    @control.post("/block/{item_id}")
-    def block(item_id: int):
+    @control.post("/block/{key}")
+    def block(key: str):
         with hub.lock:
-            item = hub.items.get(item_id)
+            item = hub.items.get(key)
             if not item:
                 raise HTTPException(404, "Already gone")
-            device = item["device"]
-            theirs = [i for i, it in hub.items.items() if it["device"] == device]
-        hub.forget(theirs)
-        hub.emit({"type": "clear"})               # their emojis and queued photos too
-        hub.admin("lg_mod_block", p_device=device)
+            hub.cfg["blocked"][item["user"]] = item["name"]
+            hub.save()
+            theirs = [k for k, it in hub.items.items() if it["user"] == item["user"]]
+            hub.removed.update(theirs)
+            hub.drop(theirs)
+            hub.emit({"type": "clear"})            # their emojis and queued pictures too
         return {"status": "blocked"}
 
     @control.post("/unblock")
     def unblock():
-        hub.admin("lg_mod_unblock")
+        with hub.lock:
+            hub.cfg["blocked"] = {}
+            hub.save()
         return {"status": "ok"}
 
     @control.post("/clear")
     def clear():
-        hub.admin("lg_mod_clear")
-        hub.reset()
+        """Empties the screen and the list here. Discord keeps everything."""
+        with hub.lock:
+            hub.removed.update(hub.items)
+            hub.items.clear(); hub.media.clear()
+            hub.emit({"type": "clear"})
         return {"status": "cleared"}
 
     @control.post("/test")
     def test():
-        """Sample chat, emojis and a photo on the screen only, for placing it in OBS. Nothing is saved."""
+        """Sample chat, emojis and a photo on the screen only, for placing it in OBS."""
         from PIL import Image, ImageDraw
         img = Image.new("RGB", (640, 480), (30, 20, 50))
         d = ImageDraw.Draw(img)
@@ -381,35 +600,76 @@ def register(app, valid_token):
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=80)
         with hub.lock:
-            hub.photos[-1] = buf.getvalue()
-        hub.emit({"type": "chat", "id": -2, "name": "Test", "text": "This is where the audience chat shows up 🤘"})
-        hub.emit({"type": "emoji", "id": -3, "name": "Test", "emoji": "🔥", "n": 8})
-        hub.emit({"type": "photo", "id": -1, "name": "Test photo"})
+            hub.media["test"] = (buf.getvalue(), "image/jpeg")
+        hub.emit({"type": "chat", "id": "test-chat", "name": "Test",
+                  "parts": [{"t": "This is where the audience chat shows up 🤘"}]})
+        hub.emit({"type": "emoji", "name": "Test", "emoji": "🔥", "n": 8})
+        hub.emit({"type": "photo", "id": "test", "name": "Test photo", "video": False})
         return {"status": "sent"}
 
-    @control.post("/setup", dependencies=[Depends(require_local)])
-    def setup(req: Setup):
-        url, key = req.url.strip().rstrip("/"), req.key.strip()
-        if url and url.endswith("/rest/v1"):
-            url = url[:-len("/rest/v1")]
-        if url and not (url.startswith("https://") or url.startswith("http://127.0.0.1")):
-            raise HTTPException(400, "The project URL starts with https://")
+    # ── setup, on the PC only ──
+    @control.post("/setup/token", dependencies=[Depends(require_local)])
+    def setup_token(req: TokenSetup):
+        token = req.token.strip().removeprefix("Bot ").strip()
+        if token:
+            _ask(token, "/users/@me")                      # refuse a token Discord doesn't accept
         with hub.lock:
-            changed = (url, key) != (hub.cfg["url"], hub.cfg["key"])
-            hub.cfg.update(url=url, key=key, join_url=req.join_url.strip() or DEFAULT_JOIN_URL)
+            hub.cfg.update(token=token, guild_id="", guild_name="", channel_id="", channel_name="")
             hub.save()
-        if changed:
-            hub.status, hub.message = "setup", "Connecting…"
-            hub.reset()
-        hub.wake.set()
+        hub.status, hub.message = "setup", "Choose the channel" if token else "Not set up yet"
+        hub.reset()
         return {"status": "saved"}
 
-    @control.get("/setup-sql", dependencies=[Depends(require_local)])
-    def setup_sql():
-        with open(os.path.join(UI_DIR, "schema.sql"), encoding="utf-8") as f:
-            sql = f.read()
-        digest = hashlib.sha256(hub.cfg["admin_key"].encode()).hexdigest()
-        return PlainTextResponse(sql.replace("{{ADMIN_HASH}}", digest))
+    @control.get("/setup/channels", dependencies=[Depends(require_local)])
+    def setup_channels():
+        token = hub.cfg["token"]
+        if not token:
+            raise HTTPException(400, "Paste the bot token first.")
+        info = _ask(token, "/oauth2/applications/@me")
+        guilds = []
+        for g in _ask(token, "/users/@me/guilds"):
+            chans = _ask(token, f"/guilds/{g['id']}/channels")
+            guilds.append({"id": g["id"], "name": g["name"], "channels": [
+                {"id": c["id"], "name": c["name"]}
+                for c in sorted(chans, key=lambda c: c.get("position", 0)) if c.get("type") in (0, 2, 13)]})
+        return {"guilds": guilds,
+                "content_intent": bool(info.get("flags", 0) & MESSAGE_CONTENT_FLAGS),
+                "add_bot_url": "https://discord.com/oauth2/authorize?"
+                               + urllib.parse.urlencode({"client_id": info["id"], "scope": "bot",
+                                                         "permissions": BOT_PERMISSIONS})}
+
+    @control.post("/setup/channel", dependencies=[Depends(require_local)])
+    def setup_channel(req: ChannelSetup):
+        """Use this channel, and make its never-expiring invite link for the QR code."""
+        token = hub.cfg["token"]
+        if not (req.guild_id.isdigit() and req.channel_id.isdigit()):
+            raise HTTPException(400, "Choose a channel.")
+        chan = _ask(token, f"/channels/{req.channel_id}")
+        guild = _ask(token, f"/guilds/{req.guild_id}")
+        _ask(token, f"/channels/{req.channel_id}/messages?limit=1")          # can it actually read there?
+        note = ""
+        try:
+            invite = discord(token, f"/channels/{req.channel_id}/invites",
+                             {"max_age": 0, "max_uses": 0, "unique": False})
+            link = f"https://discord.gg/{invite['code']}"
+        except DiscordError:
+            link, note = "", "Couldn't make an invite link: create one in Discord and paste it below."
+        with hub.lock:
+            hub.cfg.update(guild_id=req.guild_id, guild_name=guild["name"], channel_id=req.channel_id,
+                           channel_name=chan["name"], join_url=link)
+            hub.save()
+        hub.reset()
+        return {"status": "saved", "join_url": link, "note": note}
+
+    @control.post("/setup/link", dependencies=[Depends(require_local)])
+    def setup_link(req: LinkSetup):
+        link = req.join_url.strip()
+        if link and not link.startswith("https://"):
+            link = "https://" + link.removeprefix("http://")
+        with hub.lock:
+            hub.cfg["join_url"] = link
+            hub.save()
+        return {"status": "saved"}
 
     app.include_router(local)
     app.include_router(control)

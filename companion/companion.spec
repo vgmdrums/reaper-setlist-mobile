@@ -33,7 +33,7 @@ datas += [('static', 'static')]
 # machine's REAPER Scripts folder regardless of dev/frozen state.
 datas += [('genius_bridge.lua', '.')]
 
-# Audience interaction: the OBS overlay, its control page and the database setup script (audience.py).
+# Audience interaction: the OBS overlay and its control page (audience.py).
 datas += [('audience_ui', 'audience_ui')]
 
 # Google's platform-tools adb (adb.exe + its two USB DLLs + NOTICE) so a

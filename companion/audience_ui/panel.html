@@ -21,16 +21,16 @@
   .corners button.on { background: var(--pink); border-color: var(--pink); color: #fff; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .row > button { flex: 1 1 130px; }
-  .row > input[type=text] { flex: 4 1 220px; width: auto; }
+  .row > input, .row > select { flex: 4 1 220px; width: auto; min-width: 0; min-height: 44px; }
   .status { display: flex; align-items: center; gap: 8px; font-weight: 700; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); flex-shrink: 0; }
   .ok .dot { background: var(--green); } .error .dot { background: var(--red); }
   label.check { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 16px; }
   label.check input { width: 22px; height: 22px; accent-color: var(--green); }
-  input[type=text], textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  input[type=text], input[type=password], select, textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
   .hint { color: var(--dim); font-size: 13px; margin: 0; }
   .item { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
-  .item img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; background: #000; flex-shrink: 0; }
+  .item img, .item video { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; background: #000; flex-shrink: 0; }
   .item .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .item b { color: #ff77c0; display: block; }
   .item button { min-height: 40px; padding: 6px 10px; flex-shrink: 0; }
@@ -50,10 +50,6 @@
   </section>
 
   <section>
-    <h2>WHAT THE AUDIENCE CAN SEND</h2>
-    <label class="check"><input type="checkbox" data-server="chat_on">Chat</label>
-    <label class="check"><input type="checkbox" data-server="photos_on">Photos</label>
-    <label class="check"><input type="checkbox" data-server="emojis_on">Emojis</label>
     <h2>ON THE SCREEN</h2>
     <label class="check"><input type="checkbox" data-screen="chat">Chat messages</label>
     <label class="check"><input type="checkbox" data-screen="photos">Photos</label>
@@ -68,11 +64,12 @@
   </section>
 
   <section>
-    <h2>LATEST FROM THE AUDIENCE</h2>
+    <h2>LATEST IN THE CHANNEL</h2>
+    <p class="hint">Remove and Block only concern the screen. Deleting a message in Discord takes it off too.</p>
     <p class="hint" id="empty">Nothing yet.</p>
     <div id="items"></div>
     <div class="row">
-      <button class="warn" id="clearBtn">Delete all</button>
+      <button class="warn" id="clearBtn">Clear the screen and list</button>
       <button id="unblockBtn">Unblock everyone</button>
     </div>
   </section>
@@ -94,18 +91,20 @@
     <p class="hint">In OBS add a <b>Browser</b> source above your REAPER video window, with this address, sized to your canvas (for example 1920 × 1080):</p>
     <div class="row"><input type="text" id="overlayUrl" readonly><button data-copy="overlayUrl">Copy</button></div>
 
-    <h2>DATABASE SETUP (ONCE, ON THIS PC)</h2>
+    <h2>DISCORD SETUP (ONCE, ON THIS PC)</h2>
     <ol class="hint">
-      <li>Make a free project at <a href="https://supabase.com/dashboard" target="_blank" rel="noopener">supabase.com</a>.</li>
-      <li>From <b>Project Settings → API</b>, paste the project URL and the publishable (anon) key below and press Save.</li>
-      <li>Press <b>Copy setup SQL</b>, paste it into Supabase's <b>SQL Editor</b> and press <b>Run</b>.</li>
+      <li>At <a href="https://discord.com/developers/applications" target="_blank" rel="noopener">discord.com/developers</a> press <b>New Application</b>, then open <b>Bot</b>.</li>
+      <li>Turn on <b>Message Content Intent</b> and save. Press <b>Reset Token</b> and copy the token.</li>
+      <li>Paste the token here and press <b>Save token</b>. Treat it like a password.</li>
+      <li>Press <b>Add the bot to your server</b>, then press <b>Refresh list</b> and choose your live-show channel.</li>
     </ol>
-    <input type="text" id="url" placeholder="https://xxxx.supabase.co" spellcheck="false">
-    <input type="text" id="key" placeholder="sb_publishable_…" spellcheck="false">
-    <p class="hint">Audience web page (the QR code points here):</p>
-    <input type="text" id="joinUrl" spellcheck="false">
-    <div class="row"><button id="saveBtn">Save</button><button id="sqlBtn">Copy setup SQL</button></div>
-    <textarea id="sql" class="hide" rows="6" readonly></textarea>
+    <div class="row"><input type="password" id="token" placeholder="Bot token" autocomplete="off" spellcheck="false"><button id="tokenBtn">Save token</button></div>
+    <p class="hint hide" id="intent">⚠ Message Content Intent is still off: messages will arrive empty.</p>
+    <a id="addBot" class="hide" target="_blank" rel="noopener">Add the bot to your server ↗</a>
+    <div class="row"><select id="channel"><option value="">Channel…</option></select><button id="findBtn">Refresh list</button></div>
+    <button id="useBtn">Use this channel and make its invite link</button>
+    <p class="hint">Invite link (the QR code points here):</p>
+    <div class="row"><input type="text" id="joinUrl" placeholder="https://discord.gg/…" spellcheck="false"><button id="linkBtn">Save link</button></div>
   </section>
 </main>
 <div id="toast" class="hide"></div>
@@ -117,7 +116,7 @@ const token = localStorage.getItem("pairToken"), device = localStorage.getItem("
 if (token) headers.Authorization = "Bearer " + token;
 if (device) headers["X-Device-Id"] = device;
 
-let state = null, toastTimer = 0, filled = false;
+let state = null, toastTimer = 0;
 const thumbs = new Map();
 
 function toast(text) {
@@ -140,19 +139,23 @@ async function thumb(img, id) {
 }
 let listKey = "";
 function renderItems(items) {
-  const key = items.map(i => i.id).join();
+  const key = items.map(i => i.id + i.text).join();
   if (key === listKey) return;
   listKey = key;
   $("empty").classList.toggle("hide", items.length > 0);
   $("items").replaceChildren(...items.map(it => {
     const row = document.createElement("div"); row.className = "item";
-    if (it.kind === "photo") { const img = document.createElement("img"); img.alt = "photo"; thumb(img, it.id); row.append(img); }
+    if (it.kind === "photo") {
+      const img = document.createElement(it.video ? "video" : "img");
+      if (it.video) { img.muted = img.autoplay = img.loop = img.playsInline = true; }
+      thumb(img, it.id); row.append(img);
+    }
     const what = document.createElement("div"); what.className = "what";
     const who = document.createElement("b"); who.textContent = it.name;
-    what.append(who, document.createTextNode(it.kind === "photo" ? "sent a photo" : it.text));
+    what.append(who, document.createTextNode(it.kind === "photo" ? "sent a picture" : it.text));
     const x = document.createElement("button"); x.textContent = "✕ Remove"; x.onclick = () => send("/hide/" + it.id);
     const ban = document.createElement("button"); ban.textContent = "Block"; ban.className = "warn";
-    ban.onclick = () => send("/block/" + it.id, {}, it.name + " is blocked");
+    ban.onclick = () => send("/block/" + it.id, {}, it.name + " won't appear on screen");
     row.append(what, x, ban);
     return row;
   }));
@@ -163,11 +166,10 @@ function render(s) {
   const open = s.server.open;
   $("openBtn").textContent = open ? "CLOSE THE SHOW" : "OPEN THE SHOW";
   $("openBtn").className = "big " + (open ? "stop" : "go");
-  $("openHint").textContent = open ? "The audience can send things now, and they appear on screen right away. Closes by itself after 8 hours."
-                                   : "Closed: the web page doesn't accept anything.";
+  $("openHint").textContent = open ? "What's posted in the channel appears on screen right away. Closes by itself after 8 hours."
+                                   : "Closed: nothing from Discord goes on screen.";
   $("hideBtn").textContent = s.screen.hidden ? "SCREEN IS HIDDEN — TAP TO SHOW" : "HIDE EVERYTHING ON SCREEN";
   $("hideBtn").className = "big " + (s.screen.hidden ? "stop" : "");
-  document.querySelectorAll("[data-server]").forEach(c => c.checked = !!s.server[c.dataset.server]);
   document.querySelectorAll("[data-screen]").forEach(c => c.checked = !!s.screen[c.dataset.screen]);
   document.querySelectorAll("[data-corner]").forEach(b => {
     const on = b.dataset.corner === (s.screen.qr_pos || "br");
@@ -177,11 +179,28 @@ function render(s) {
   if (document.activeElement !== $("words") && !$("words").dataset.dirty) $("words").value = (s.server.words || []).join(", ");
   $("behind").checked = !!s.video_behind;
   $("setup").classList.toggle("hide", !s.local);
-  if (s.local && !filled) {
-    filled = true;
-    $("overlayUrl").value = s.overlay_url; $("url").value = s.url; $("key").value = s.key; $("joinUrl").value = s.join_url;
+  if (s.local) {
+    $("overlayUrl").value = s.overlay_url;
+    $("token").placeholder = s.has_token ? "Token saved (paste a new one to replace it)" : "Bot token";
+    if (document.activeElement !== $("joinUrl") && !$("joinUrl").dataset.dirty) $("joinUrl").value = s.join_url;
+    if (s.has_token && !listed) findChannels(s);
   }
   renderItems(s.items);
+}
+let listed = false;
+async function findChannels(s) {
+  listed = true;
+  try {
+    const d = await (await api("/setup/channels")).json();
+    const current = s ? s.channel_id : "";
+    $("channel").replaceChildren(new Option("Channel…", ""), ...d.guilds.map(g => {
+      const group = document.createElement("optgroup"); group.label = g.name;
+      group.append(...g.channels.map(c => new Option("#" + c.name, g.id + ":" + c.id, false, c.id === current)));
+      return group;
+    }));
+    $("intent").classList.toggle("hide", d.content_intent);
+    $("addBot").href = d.add_bot_url; $("addBot").classList.remove("hide");
+  } catch (e) { toast(e.message); }
 }
 let timer = 0;
 async function refresh() {
@@ -193,7 +212,6 @@ async function refresh() {
 
 $("openBtn").onclick = () => send("/show", { open: !state?.server.open });
 $("hideBtn").onclick = () => send("/screen", { hidden: !state?.screen.hidden });
-document.querySelectorAll("[data-server]").forEach(c => c.onchange = () => send("/show", { [c.dataset.server]: c.checked }));
 document.querySelectorAll("[data-screen]").forEach(c => c.onchange = () => send("/screen", { [c.dataset.screen]: c.checked }));
 $("behind").onchange = () => send("/video", { behind: $("behind").checked });
 document.querySelectorAll("[data-corner]").forEach(b => b.onclick = () => send("/screen", { qr: true, qr_pos: b.dataset.corner }));
@@ -201,24 +219,39 @@ $("testBtn").onclick = () => send("/test", {}, "Test sent to the screen");
 // two taps (a confirm() box doesn't appear inside the Android app)
 $("clearBtn").onclick = () => {
   const b = $("clearBtn");
-  if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "Delete all"; return send("/clear", {}, "All deleted"); }
-  b.dataset.sure = "1"; b.textContent = "Tap again to delete all";
-  setTimeout(() => { delete b.dataset.sure; b.textContent = "Delete all"; }, 3000);
+  if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "Clear the screen and list"; return send("/clear", {}, "Cleared"); }
+  b.dataset.sure = "1"; b.textContent = "Tap again to clear";
+  setTimeout(() => { delete b.dataset.sure; b.textContent = "Clear the screen and list"; }, 3000);
 };
 $("unblockBtn").onclick = () => send("/unblock", {}, "Everyone unblocked");
 $("words").oninput = () => { $("words").dataset.dirty = "1"; };
 $("wordsBtn").onclick = () => { delete $("words").dataset.dirty; send("/show", { words: $("words").value.split(",") }, "Saved"); };
-$("saveBtn").onclick = () => send("/setup", { url: $("url").value, key: $("key").value, join_url: $("joinUrl").value }, "Saved");
+$("tokenBtn").onclick = async () => {
+  const token = $("token").value.trim();
+  if (!token) return toast("Paste the token first");
+  try { await api("/setup/token", { token }); $("token").value = ""; toast("Token saved"); await findChannels(); }
+  catch (e) { toast(e.message); }
+  refresh();
+};
+$("findBtn").onclick = () => findChannels(state);
+$("useBtn").onclick = async () => {
+  const [guild_id, channel_id] = $("channel").value.split(":");
+  if (!channel_id) return toast("Choose a channel first");
+  try {
+    const d = await (await api("/setup/channel", { guild_id, channel_id })).json();
+    delete $("joinUrl").dataset.dirty;
+    toast(d.note || "Channel set, invite link made");
+  } catch (e) { toast(e.message); }
+  refresh();
+};
+$("joinUrl").oninput = () => { $("joinUrl").dataset.dirty = "1"; };
+$("linkBtn").onclick = () => { delete $("joinUrl").dataset.dirty; send("/setup/link", { join_url: $("joinUrl").value }, "Saved"); };
 
 async function copy(box) {
   try { await navigator.clipboard.writeText(box.value); toast("Copied"); }
   catch (e) { box.classList.remove("hide"); box.select(); if (document.execCommand("copy")) toast("Copied"); else toast("Select the text and copy it"); }
 }
 document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy($(b.dataset.copy)));
-$("sqlBtn").onclick = async () => {
-  try { $("sql").value = await (await api("/setup-sql")).text(); $("sql").classList.remove("hide"); copy($("sql")); }
-  catch (e) { toast(e.message); }
-};
 refresh();
 </script>
 </body>
