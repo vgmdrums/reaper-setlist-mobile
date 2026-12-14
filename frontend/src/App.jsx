@@ -195,7 +195,7 @@ function voteLine(v) {
 
 // Turns a setlist item into an audience vote: what's asked, the choices and how long it stays open.
 function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
-  const [question, setQuestion] = useState(item.vote?.question || "What should we play next?");
+  const [question, setQuestion] = useState(item.vote?.question && item.vote.question !== "What should we play next?" ? item.vote.question : "VOTE FOR THE NEXT SONG NOW! CHECK DISCORD");
   // a folder ("pick a cover") offers the songs inside it, so there's nothing to type
   const folderSongs = [...new Set((item.children || []).map(c => c.name))].slice(0, 10);
   const isFolder = folderSongs.length > 1;
@@ -2457,6 +2457,7 @@ export default function App() {
         if (idx >= 0) { setCurrentIndex(idx); setCurrentChildIndex(-1); setFocusedIndex(idx); setFocusedNestedItemId(null); setFocusedSCItemId(null); }
       }
       // Sync playback selection from another client (e.g. mobile)
+      if (m.type === "playback_state") resultsRef.current = m.results ? m.item_id : null;
       if (m.type === "playback_state" && m.item_id) {
         const idx = playbackItemsRef.current.findIndex(i => i.id === m.item_id);
         if (idx >= 0) {
@@ -2950,12 +2951,27 @@ export default function App() {
     }
     setIsPlaying(true);
     setPosition(live.start);
+    resultsRef.current = null;
     try {
-      await fetch(`${API}/play`, {
+      const r = await fetch(`${API}/play`, {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, quantize }),
       });
+      // the vote results region: when it ends, the winning song starts
+      if ((await r.json()).results) resultsRef.current = item.id;
     } catch(e) { console.error(e); }
+  }
+
+  // The results region is over: start the song in this folder that won the audience vote.
+  async function playWinner(item, index) {
+    resultsRef.current = null;
+    let child = -1;
+    try {
+      const r = await fetch(`${API}/results-winner?item_id=${encodeURIComponent(item.id)}`);
+      child = (await r.json()).child_index ?? -1;
+    } catch(e) { console.error(e); }
+    if (!(item.children || [])[child]) child = item.selectedChildIdx ?? 0;
+    playItem(item, index, child, true, false);
   }
 
   async function pausePlayback() {
@@ -3048,6 +3064,7 @@ export default function App() {
 
   // Gate prevents the auto-advance effect from firing more than once per trigger window.
   const autoAdvanceFiredRef = useRef(false);
+  const resultsRef = useRef(null);      // id of the folder playing as the vote results region
   // Requires position to be clearly inside the region before the gate can fire.
   // Prevents a stale WebSocket position (from the previous item) from triggering advance
   // immediately after advancing to a duplicate song (same region, same end time).
@@ -3074,7 +3091,8 @@ export default function App() {
     const live = getLiveItem(activeItem);
     if (!live) return;
     // Infinite loop fires slightly early to seek before Reaper stops at region end
-    const triggerOffset = item.infiniteLoop ? 0.3 : 0.1;
+    const isResults = currentChildIndex === -1 && resultsRef.current === item.id && (item.children || []).length > 0;
+    const triggerOffset = item.infiniteLoop || isResults ? 0.3 : 0.1;
     // Before the trigger window: reset gate and confirm position
     if (position < live.end - triggerOffset) {
       autoAdvanceFiredRef.current = false;
@@ -3087,6 +3105,14 @@ export default function App() {
     // Don't reset for infinite loops — keep gate locked until position is confirmed back near start
     if (position > live.end + 2.0) {
       if (!item.infiniteLoop) autoAdvanceFiredRef.current = false;
+      return;
+    }
+    // The results region plays once (even if set to loop), then the winner
+    if (isResults) {
+      if (!positionConfirmedRef.current || autoAdvanceFiredRef.current) return;
+      autoAdvanceFiredRef.current = true;
+      positionConfirmedRef.current = false;
+      playWinner(item, currentIndex);
       return;
     }
     // In trigger window — infinite loop fires even if Reaper already stopped (race condition fix)

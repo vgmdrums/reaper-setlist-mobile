@@ -146,6 +146,7 @@ class Audience:
         self.picked_up_to = 0               # a highlight only comes from messages after this one
         self.votes = votes.Votes(self, discord)
         self.transport = lambda: (False, 0.0)     # (REAPER playing?, position): given by the app
+        self.regions = lambda: []                 # names of the REAPER project's regions: given by the app
         self.highlight_from = time.time()   # the next one is due this long after
         self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
@@ -163,7 +164,8 @@ class Audience:
                     stored = {}
                 screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br",
                           "photo_secs": 8, "chat_secs": 25, "approve": True,
-                          "highlight_every": 120, "highlight_secs": 10, "votes": True}
+                          "highlight_every": 120, "highlight_secs": 10, "votes": True,
+                          "results_region": "- Results -"}
                 screen.update(stored.get("screen") or {})
                 join = stored.get("join_url", "")
                 self._cfg = {
@@ -174,6 +176,7 @@ class Audience:
                     "open_until": float(stored.get("open_until") or 0),
                     "words": list(stored.get("words") or []), "blocked": dict(stored.get("blocked") or {}),
                     "screen": screen, "video_behind": bool(stored.get("video_behind")),
+                    "open_poll": stored.get("open_poll"),        # to close it if the app is restarted mid-vote
                 }
             return self._cfg
 
@@ -553,16 +556,24 @@ class Audience:
 hub = Audience()
 
 
-def song_started(setlists_path: str, item_id: str, child_index: Optional[int], start: float, end: float):
-    """Told by the app's Play: posts or lines up whatever votes go with the song that just started."""
+def song_started(setlists_path: str, item_id: str, child_index: Optional[int], start: float, end: float,
+                 region: str = "") -> bool:
+    """Told by the app's Play: posts or lines up whatever votes go with the song that just started. True when it is
+    the results region, so the app is to ask which song won when it ends."""
     try:
         if not (hub.configured() and hub.is_open()):
-            return
+            return False
         with open(setlists_path, "r", encoding="utf-8") as f:
-            what = votes.cue(json.load(f), item_id, child_index)
-        hub.votes.song_started(item_id, child_index, what, start, end)
+            setlists = json.load(f)
+        item, results = votes.find_item(setlists, item_id), None
+        if item and (child_index is None or child_index < 0) and votes.same_name(
+                region or item.get("name"), hub.cfg["screen"]["results_region"]):
+            results = [k.get("name") for k in item.get("children") or []]
+        return hub.votes.song_started(item_id, child_index, votes.cue(setlists, item_id, child_index),
+                                      start, end, results)
     except Exception as e:                               # a vote must never get in the way of playing
         print(f"audience vote error: {e}")
+        return False
 
 
 # ── who may call what ────────────────────────────────────────────────────────
@@ -601,6 +612,7 @@ class ScreenChange(BaseModel):
     votes: Optional[bool] = None
     highlight_every: Optional[int] = Field(None, ge=0, le=1800)   # seconds; 0: never
     highlight_secs: Optional[int] = Field(None, ge=5, le=60)
+    results_region: Optional[str] = Field(None, max_length=200)   # the region that reveals the winner
 
 
 class VoteStart(BaseModel):
@@ -670,8 +682,10 @@ def register(app, valid_token):
         with hub.lock:
             fresh = [e for e in hub.events if after >= 0 and e["seq"] > after]
             screen = hub.cfg["screen"]
-            vote = hub.votes.on_screen() if screen["votes"] and not screen["hidden"] else None
-            return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote,
+            shown = screen["votes"] and not screen["hidden"]
+            reveal = hub.votes.reveal_on_screen() if shown else None
+            vote = hub.votes.on_screen() if shown and not hub.votes.reveal and not hub.votes.over_its_song() else None
+            return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote, "reveal": reveal,
                     "join_url": hub.cfg["join_url"], "page": page_stamp}
 
     @local.get("/overlay/media/{key}")
@@ -708,7 +722,7 @@ def register(app, valid_token):
                    "server": {"open": hub.is_open(), "words": cfg["words"], "blocked": len(cfg["blocked"])},
                    "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "waiting": len(waiting),
                    "vote": hub.votes.snapshot(), "vote_error": hub.votes.error,
-                   "video_behind": cfg["video_behind"], "local": is_local(request)}
+                   "video_behind": cfg["video_behind"], "local": is_local(request), "regions": hub.regions()}
         if out["local"]:           # the bot token itself is never sent back
             out |= {"has_token": bool(cfg["token"]), "guild_id": cfg["guild_id"], "channel_id": cfg["channel_id"],
                     "overlay_url": f"http://127.0.0.1:{request.url.port or 80}/overlay"}
@@ -725,6 +739,7 @@ def register(app, valid_token):
                 if change.open and not hub.is_open():
                     hub.votes.new_show()                  # every marked song gets its vote again
                 hub.cfg["open_until"] = time.time() + OPEN_HOURS * 3600 if change.open else 0
+                hub.votes.stopped()
                 hub.start_highlight_round()
             if change.words is not None:
                 hub.cfg["words"] = [w.strip() for w in change.words if w.strip()][:200]
