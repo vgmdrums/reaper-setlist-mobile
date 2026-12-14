@@ -42,6 +42,11 @@
   .item button { min-height: 40px; padding: 6px 10px; flex-shrink: 0; }
   ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
   a { color: #7fb4ff; }
+  #voteNow { display: flex; flex-direction: column; gap: 8px; }
+  #voteQ { font-size: 18px; }
+  .tally { display: flex; justify-content: space-between; gap: 10px; border-radius: 6px; padding: 8px 10px; margin-top: 4px; font-size: 16px; }
+  .tally.win { outline: 2px solid #facc15; }
+  .warnText { color: #ff9d9d; }
   .hide { display: none !important; }
   #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: #fff; color: #111; padding: 10px 16px; border-radius: 8px; font-weight: 700; max-width: 92vw; }
 </style>
@@ -55,9 +60,22 @@
     <button class="big" id="hideBtn">HIDE EVERYTHING ON SCREEN</button>
   </section>
 
+  <section id="voteBox" class="hide">
+    <h2>VOTE</h2>
+    <p class="hint warnText hide" id="voteError"></p>
+    <div id="voteNow" class="hide">
+      <b id="voteQ"></b>
+      <div id="voteRows"></div>
+      <p class="hint" id="voteState"></p>
+      <button class="stop" id="voteEnd">End vote now</button>
+    </div>
+  </section>
+
   <section>
     <h2>ON THE SCREEN</h2>
-    <label class="check"><input type="checkbox" data-screen="approve"><b>Approve pictures before they show</b></label>
+    <label class="check"><input type="checkbox" data-screen="approve"><b>Wait for approval before pictures show</b></label>
+    <p class="hint">A Discord mod reacts ✅ on the picture (❌ rejects it), or you tap Show it below. Unchecked: all pictures show right away.</p>
+    <label class="check"><input type="checkbox" data-screen="votes">Vote results</label>
     <label class="check"><input type="checkbox" data-screen="chat">Chat messages</label>
     <label class="check"><input type="checkbox" data-screen="photos">Photos</label>
     <label class="check"><input type="checkbox" data-screen="emojis">Emojis</label>
@@ -183,7 +201,7 @@ function renderItems(items) {
     }
     const what = document.createElement("div"); what.className = "what";
     const who = document.createElement("b"); who.textContent = it.name;
-    what.append(who, document.createTextNode(it.pending ? "is waiting for your OK" : it.kind === "photo" ? "sent a picture" : it.text));
+    what.append(who, document.createTextNode(it.pending ? "is waiting for a mod's ✅ or your OK" : it.kind === "photo" ? "sent a picture" : it.text));
     const x = document.createElement("button"); x.textContent = "✕ Remove"; x.onclick = () => send("/hide/" + it.id);
     const ban = document.createElement("button"); ban.textContent = "Block"; ban.className = "warn";
     ban.onclick = () => send("/block/" + it.id, {}, it.name + " won't appear on screen");
@@ -197,7 +215,25 @@ function renderItems(items) {
     return row;
   }));
 }
+function renderVote(v, error) {
+  $("voteBox").classList.toggle("hide", !v && !error);
+  $("voteError").textContent = error || ""; $("voteError").classList.toggle("hide", !error);
+  $("voteNow").classList.toggle("hide", !v);
+  if (!v) return;
+  $("voteQ").textContent = v.question;
+  $("voteRows").replaceChildren(...v.options.map((o, i) => {
+    const row = document.createElement("div"), pct = v.total ? 100 * o.votes / v.total : 0;
+    row.className = "tally" + (v.winners.includes(i) ? " win" : "");
+    row.style.background = `linear-gradient(90deg, rgba(236,72,153,.45) ${pct}%, #1c1b23 ${pct}%)`;
+    const name = document.createElement("span"), n = document.createElement("b");
+    name.textContent = o.text; n.textContent = o.votes; row.append(name, n);
+    return row;
+  }));
+  $("voteState").textContent = v.final ? "Final result" : v.ended ? "Counting…" : v.left + " seconds left";
+  $("voteEnd").classList.toggle("hide", v.ended);
+}
 function render(s) {
+  renderVote(s.vote, s.vote_error);
   $("status").className = "status " + s.status;
   $("message").textContent = s.message + (s.waiting ? " — " + s.waiting + (s.waiting === 1 ? " picture" : " pictures") + " waiting below" : "");
   const open = s.server.open;
@@ -254,6 +290,7 @@ document.querySelectorAll("[data-screen]").forEach(c => c.onchange = () => send(
 $("behind").onchange = () => send("/video", { behind: $("behind").checked });
 document.querySelectorAll("[data-corner]").forEach(b => b.onclick = () => send("/screen", { qr: true, qr_pos: b.dataset.corner }));
 document.querySelectorAll("[data-secs]").forEach(el => el.onchange = () => { el.blur(); send("/screen", { [el.dataset.secs]: Number(el.value) }); });
+$("voteEnd").onclick = () => send("/vote/end", {}, "Vote closed");
 $("spotBtn").onclick = () => send("/highlight", {}, "Highlighted");
 $("testBtn").onclick = () => send("/test", {}, "Test sent to the screen");
 // two taps (a confirm() box doesn't appear inside the Android app)

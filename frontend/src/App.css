@@ -2241,3 +2241,17 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .hdr-btn.hdr-aud { position: relative; }
 .aud-badge { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #ef4444; color: #fff; font: 700 12px/18px var(--mono); }
 .hdr-btn.hdr-aud.live { border-color: var(--green); background: rgba(46,204,113,.18); box-shadow: 0 0 8px rgba(46,204,113,.5); }
+
+/* ── Audience vote ── */
+.vote-badge, .mstage-flag.vote { color: #ec4899; background: rgba(236,72,153,.16); }
+.mstage-flag.vote { font-family: var(--mono); font-size: 10px; letter-spacing: .08em; padding: 2px 5px; border-radius: 3px; }
+.sl-btn.vote-on { border-color: #ec4899; color: #ec4899; }
+.mstage-vote { display: flex; align-items: baseline; gap: 10px; padding: 6px 14px; border-top: 1px solid var(--border); }
+.vote-dlg { width: 440px; max-height: 92vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.vote-dlg .modal-input { width: 100%; min-height: 42px; }
+.vote-hint { margin: 0; font-family: var(--ui); font-size: 14px; color: var(--text2); }
+.vote-opt, .vote-add { display: flex; gap: 6px; align-items: center; }
+.vote-opt .sl-btn { flex-shrink: 0; }
+.vote-add select { flex: 1; min-width: 0; }
+.vote-actions { flex-wrap: wrap; margin-top: 8px; }
+.vote-actions button:disabled { opacity: .4; }

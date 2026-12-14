@@ -17,16 +17,34 @@
   .float img { height: 8vmin; width: auto; display: block; }
   .msg.gone { opacity: 0; }
   @keyframes msg-in { from { opacity: 0; transform: translateX(-6vmin); } }
-  /* one message picked out, big, at the top centre (clear of the chat, the pictures and the code's corners) */
-  .spot { position: absolute; top: 5vmin; left: 50%; box-sizing: border-box; width: max-content; max-width: 84vmin;
+  /* one message picked out, big, in the middle; the chat at the side fades back while it's up */
+  .spot { position: absolute; top: 50%; left: 50%; box-sizing: border-box; width: max-content; max-width: 84vmin;
           padding: 2.2vmin 3.6vmin 2.6vmin; border-radius: 3vmin; background: rgba(10, 8, 14, .9); border: .7vmin solid #ec4899;
           box-shadow: 0 0 5vmin rgba(236, 72, 153, .65), 0 1.4vmin 4vmin rgba(0, 0, 0, .6); text-align: center;
-          transform: translateX(-50%); animation: spot-in .6s cubic-bezier(.2, 1.5, .4, 1) both; transition: opacity .6s; }
+          transform: translate(-50%, -50%); animation: spot-mid .6s cubic-bezier(.2, 1.5, .4, 1) both; transition: opacity .6s; }
+  @keyframes spot-mid { from { opacity: 0; transform: translate(-50%, -50%) scale(.4); } }
+  #chat { transition: opacity .5s; }
+  #chat.dim { opacity: .3; }
   .spot b { display: block; color: #ff77c0; font-size: 3.2vmin; margin-bottom: .6vmin; }
   .spot span { display: block; font-size: 5vmin; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
   .spot img { height: 6vmin; width: auto; vertical-align: -1.2vmin; }
   .spot.gone { opacity: 0; }
   @keyframes spot-in { from { opacity: 0; transform: translateX(-50%) scale(.4); } }
+  .vote { position: absolute; top: 5vmin; left: 50%; transform: translateX(-50%); box-sizing: border-box; width: 82vmin;
+          padding: 2.2vmin 2.6vmin 2.6vmin; border-radius: 3vmin; background: rgba(10, 8, 14, .9); border: .7vmin solid #ec4899;
+          box-shadow: 0 1.4vmin 4vmin rgba(0, 0, 0, .6); animation: spot-in .6s cubic-bezier(.2, 1.5, .4, 1) both; }
+  .vote .head { display: flex; justify-content: space-between; align-items: center; gap: 2vmin; }
+  .vote .head b:first-child { color: #ff77c0; font-size: 3.9vmin; line-height: 1.15; }
+  .vote .head b:last-child { color: #fff; font-size: 4vmin; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .vote.open .head b:first-child { animation: call 1.2s ease-in-out infinite; }
+  @keyframes call { 50% { color: #facc15; } }
+  .vote .q { font-size: 4.2vmin; font-weight: 700; line-height: 1.2; margin: .6vmin 0 .4vmin; overflow-wrap: anywhere; }
+  .vote .opt { position: relative; margin-top: 1vmin; padding: .7vmin 1.8vmin; border-radius: 1.2vmin; overflow: hidden;
+          background: rgba(255, 255, 255, .12); display: flex; justify-content: space-between; gap: 2vmin; font-size: 3.2vmin; }
+  .vote .opt i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(236, 72, 153, .6); transition: width .4s; }
+  .vote .opt span { position: relative; overflow-wrap: anywhere; }
+  .vote .opt.win { box-shadow: inset 0 0 0 .5vmin #facc15; }
+  .vote .opt.win i { background: rgba(250, 204, 21, .45); }
   .float { position: absolute; bottom: -8vmin; font-size: 7vmin; line-height: 1; will-change: transform, opacity;
            animation: rise var(--t) linear forwards; filter: drop-shadow(0 0 1vmin rgba(0, 0, 0, .5)); }
   @keyframes rise {
@@ -59,6 +77,7 @@
   <div id="emojis"></div>
   <div id="photos"></div>
   <div id="spot"></div>
+  <div id="vote"></div>
   <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
 <script>
 const CHAT_MAX = 6, EMOJI_MAX = 90;
@@ -95,7 +114,11 @@ function addSpot(ev) {
   fill(body, ev.parts);
   card.append(el("b", "", "★ " + ev.name), body);
   $("spot").replaceChildren(card);
+  dimChat();
   spotTimer = setTimeout(() => { card.classList.add("gone"); setTimeout(() => card.remove(), 600); }, (ev.secs || 10) * 1000);
+}
+function dimChat() {
+  $("chat").classList.toggle("dim", !$("spot").classList.contains("hide") && !!$("spot").querySelector(".spot:not(.gone)"));
 }
 function addEmoji(ev) {
   for (let i = 0; i < Math.min(ev.n || 1, 10); i++) {
@@ -159,12 +182,37 @@ function handle(ev) {
     if (!showing) nextPhoto();
   }
 }
+// the running vote is redrawn from each answer of the companion, so a reloaded page simply picks it up again
+function showVote(v) {
+  if (!v) { $("vote").replaceChildren(); return; }
+  const key = JSON.stringify([v.question, v.options.map(o => o.text)]);
+  let card = $("vote").firstChild;
+  if (!card || card.dataset.key !== key) {
+    card = el("div", "vote"); card.dataset.key = key;
+    const head = el("div", "head"); head.append(el("b"), el("b"));
+    card.append(head, el("div", "q", v.question));
+    for (const o of v.options) { const row = el("div", "opt"); row.append(el("i"), el("span", "", o.text), el("span")); card.append(row); }
+    $("vote").replaceChildren(card);
+  }
+  const [title, clock] = card.querySelectorAll(".head b");
+  title.textContent = v.final ? "THE VOTE IS IN" : "VOTE FOR THE NEXT SONG NOW! CHECK DISCORD";
+  card.classList.toggle("open", !v.ended);
+  clock.textContent = v.final ? v.total + (v.total === 1 ? " vote" : " votes")
+    : v.ended ? "Counting…" : Math.floor(v.left / 60) + ":" + String(v.left % 60).padStart(2, "0");
+  card.querySelectorAll(".opt").forEach((row, i) => {
+    const votes = v.options[i].votes;
+    row.firstChild.style.width = (v.total ? 100 * votes / v.total : 0) + "%";
+    row.lastChild.textContent = votes;
+    row.classList.toggle("win", v.winners.includes(i));
+  });
+}
 function apply(data) {
   screen = data.screen;
   $("chat").classList.toggle("hide", screen.hidden || !screen.chat);
   $("emojis").classList.toggle("hide", screen.hidden || !screen.emojis);
   $("photos").classList.toggle("hide", screen.hidden || !screen.photos);
-  $("spot").classList.toggle("hide", screen.hidden || !screen.chat);
+  $("spot").classList.toggle("hide", screen.hidden || !screen.chat || !!data.vote);
+  showVote(data.vote);
   const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr && !!data.join_url;
   $("qr").className = corner + (showQr ? "" : " hide");
   document.body.dataset.qr = showQr ? corner : "";
@@ -178,6 +226,7 @@ async function poll() {
     apply(data);
     if (seq >= 0) data.events.forEach(handle);
     seq = data.seq;
+    dimChat();
   } catch (e) { /* the SetList companion is restarting: keep trying */ }
   setTimeout(poll, 500);
 }

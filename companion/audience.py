@@ -6,11 +6,12 @@ that channel over Discord's REST API, and the companion serves what it finds to 
 (http://127.0.0.1:<port>/overlay), added in OBS as a Browser Source over the REAPER video window. It also serves
 the control page (/audience-panel): open/close the show, hide the screen, remove or block, and first-time setup.
 
-Pictures (photos, GIFs, stickers) wait for a tap of approval in the controls before they are shown, unless that
-is switched off. Custom emoji pictures are only shown when they are this server's own, and animations only when
+Pictures (photos, GIFs, stickers) wait for approval before they are shown: a Discord moderator reacting ✅ on the
+message (❌ rejects it), or a tap in the controls. With that switched off they all show right away. Custom emoji pictures are only shown when they are this server's own, and animations only when
 they come from Discord's GIF button (uploaded GIF files and pictures linked from other websites are left off).
 
-Nothing is posted, changed or deleted in Discord. "Remove" and "Block" here only concern what goes on screen;
+The only thing ever posted to Discord is a vote (votes.py): a setlist item marked as one sends a poll when its song
+starts. Nobody's messages are changed or deleted: "Remove" and "Block" here only concern what goes on screen, and
 a message deleted in Discord leaves the screen too.
 """
 import hashlib, io, json, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
@@ -25,6 +26,7 @@ from pydantic import BaseModel, Field
 
 import pairing
 import video_window
+import votes
 
 API = "https://discord.com/api/v10"
 AGENT = "DiscordBot (setlist-audience-screen, 1.0)"
@@ -35,8 +37,11 @@ OPEN_HOURS = 8
 MAX_MEDIA = 12 * 1024 * 1024
 MEDIA_HOSTS = ("cdn.discordapp.com", ".discordapp.net", ".klipy.com", "media.tenor.com", ".giphy.com")
 GIF_SOURCES = ("klipy.com", "tenor.com", "giphy.com")      # what Discord's GIF button (and /giphy) posts
-# bot permissions asked for: View Channel, Read Message History, Create Invite
-BOT_PERMISSIONS = (1 << 10) | (1 << 16) | 1
+APPROVE, REJECT = "\u2705", "\u274c"                          # a moderator's reaction on a waiting picture
+# who counts as a moderator: may manage messages or time people out, or runs the server
+MOD_PERMISSIONS = (1 << 3) | (1 << 5) | (1 << 13) | (1 << 40)
+# bot permissions asked for: View Channel, Read Message History, Create Invite, and for votes Send Messages + Polls
+BOT_PERMISSIONS = (1 << 10) | (1 << 16) | 1 | (1 << 11) | (1 << 49)
 MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
 
 # one emoji: a flag, a keycap, or a picture with its skin tone / variation / joined parts
@@ -131,10 +136,16 @@ class Audience:
         self.events = deque(maxlen=400)     # what the overlay hasn't necessarily seen yet
         self.seq = int(time.time() * 1000)  # keeps growing across restarts, so an open overlay just carries on
         self.seen = OrderedDict()           # message id -> what it looked like last time
-        self.names = {}                     # user id -> name in the server
+        self.names = {}                     # user id -> (nickname in the server, when looked up)
         self.removed = set()                # keys taken off the screen here: never again
         self.emojis, self.emojis_at = set(), 0.0      # ids of the server's own emojis
-        self.highlighted = set()            # keys already put in the spotlight
+        self.guild, self.guild_at = None, 0.0         # the server's owner and roles, to tell who is a moderator
+        self.mods = {}                                # user id -> (is a moderator, when checked)
+        self.reacted = {}                             # (message id, emoji) -> (count, when looked at)
+        self.chats = 0                      # chat messages taken in, to tell new ones from old
+        self.picked_up_to = 0               # a highlight only comes from messages after this one
+        self.votes = votes.Votes(self, discord)
+        self.transport = lambda: (False, 0.0)     # (REAPER playing?, position): given by the app
         self.highlight_from = time.time()   # the next one is due this long after
         self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
@@ -152,7 +163,7 @@ class Audience:
                     stored = {}
                 screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br",
                           "photo_secs": 8, "chat_secs": 25, "approve": True,
-                          "highlight_every": 120, "highlight_secs": 10}
+                          "highlight_every": 120, "highlight_secs": 10, "votes": True}
                 screen.update(stored.get("screen") or {})
                 join = stored.get("join_url", "")
                 self._cfg = {
@@ -205,16 +216,19 @@ class Audience:
                 self.media.pop(key, None)
                 self.emit({"type": "remove", "id": key})
 
+    def start_highlight_round(self):
+        """The next highlight is picked from what comes in after this, once the chosen time has passed."""
+        self.picked_up_to, self.highlight_from = self.chats, time.time()
+
     def highlight(self) -> bool:
-        """Puts one chat message from this show, picked at random, up big. False if there's nothing new to pick."""
+        """Puts up big one chat message, picked at random from those since the last highlight. False if none."""
         with self.lock:
             fresh = [k for k, it in self.items.items()
-                     if it["kind"] == "chat" and it.get("live") and k not in self.highlighted]
+                     if it["kind"] == "chat" and it.get("live") and it["n"] > self.picked_up_to]
             if not fresh:
                 return False
             key = random.choice(fresh)
-            self.highlighted.add(key)
-            self.highlight_from = time.time()
+            self.start_highlight_round()
             screen = self.cfg["screen"]
             self.emit({"type": "highlight", "id": key, "name": self.items[key]["name"], "parts": self.items[key]["parts"],
                        "secs": screen["highlight_secs"]})
@@ -223,26 +237,27 @@ class Audience:
     def highlight_if_due(self):
         screen = self.cfg["screen"]
         every = screen["highlight_every"]
-        if every and screen["chat"] and not screen["hidden"] and self.is_open() and time.time() - self.highlight_from >= every:
+        if (every and screen["chat"] and not screen["hidden"] and self.is_open() and not self.votes.on_screen()
+                and time.time() - self.highlight_from >= every):
             self.highlight()
 
     def name_of(self, author: dict) -> str:
-        """Their name in this server."""
+        """Their name in this server: the nickname if they have one, else the name on the message itself."""
         uid = author["id"]
-        if uid not in self.names:
-            nick = ""
+        nick, at = self.names.get(uid, ("", 0.0))
+        if time.time() - at > 60:             # people rename themselves, so look again now and then
             try:
                 nick = discord(self.cfg["token"], f"/guilds/{self.cfg['guild_id']}/members/{uid}").get("nick") or ""
             except DiscordError:
-                pass                          # left the server, or a hiccup: their account name will do
-            self.names[uid] = nick or author.get("global_name") or author.get("username") or "Someone"
-        return self.clean(self.names[uid])[:28]
+                pass                          # left the server, or a hiccup
+            self.names[uid] = (nick, time.time())
+        return self.clean(nick or author.get("global_name") or author.get("username") or "Someone")[:28]
 
     def readable(self, message: dict) -> str:
         """Discord's markup, as something fit for a screen."""
         text = message.get("content") or ""
         for user in message.get("mentions") or []:
-            shown = self.names.get(user["id"]) or user.get("global_name") or user.get("username") or "someone"
+            shown = self.names.get(user["id"], ("", 0))[0] or user.get("global_name") or user.get("username") or "someone"
             text = re.sub(f"<@!?{user['id']}>", "@" + shown.replace("\\", ""), text)
         text = re.sub(r"<@&\d+>", "@role", text)
         text = re.sub(r"<#\d+>", "#channel", text)
@@ -262,6 +277,79 @@ class Audience:
             self.emojis = {e["id"] for e in discord(self.cfg["token"], f"/guilds/{self.cfg['guild_id']}/emojis")}
         except DiscordError:
             pass
+
+    def is_mod(self, user_id: str) -> bool:
+        known = self.mods.get(user_id)
+        if known and time.time() - known[1] < 120:
+            return known[0]
+        token, gid = self.cfg["token"], self.cfg["guild_id"]
+        if not self.guild or time.time() - self.guild_at > 120:
+            self.guild, self.guild_at = discord(token, f"/guilds/{gid}"), time.time()
+        mod = self.guild.get("owner_id") == user_id
+        if not mod:
+            try:
+                theirs = set(discord(token, f"/guilds/{gid}/members/{user_id}").get("roles") or []) | {gid}
+            except DiscordError as e:
+                if e.status != 404:
+                    raise
+                theirs = set()                                    # not in the server
+            mod = any(int(r.get("permissions") or 0) & MOD_PERMISSIONS
+                      for r in self.guild.get("roles") or [] if r["id"] in theirs)
+        self.mods[user_id] = (mod, time.time())
+        return mod
+
+    def mod_reacted(self, message: dict, emoji: str) -> bool:
+        """Has a moderator put this reaction on the message? Only asks Discord when the count moved."""
+        count = next((r.get("count", 0) for r in message.get("reactions") or []
+                      if (r.get("emoji") or {}).get("name") == emoji), 0)
+        if not count:
+            return False
+        key = (message["id"], emoji)
+        seen = self.reacted.get(key)
+        if seen and seen[0] == count and time.time() - seen[1] < 15:
+            return False
+        self.reacted[key] = (count, time.time())
+        users = discord(self.cfg["token"], f"/channels/{self.cfg['channel_id']}/messages/{message['id']}"
+                                           f"/reactions/{urllib.parse.quote(emoji)}?limit=50")
+        return any(not u.get("bot") and self.is_mod(u["id"]) for u in users)
+
+    def show_picture(self, key: str) -> bool:
+        """Puts a waiting picture on screen. False if it can't go up right now."""
+        with self.lock:
+            item = self.items.get(key)
+            if not item or not item.get("pending") or not self.is_open() or self.cfg["screen"]["hidden"]:
+                return False
+            item["pending"] = False
+            self.emit({"type": "photo", "id": key, "name": item["name"], "video": item.get("video", False)})
+        return True
+
+    def check_approvals(self, batch: list):
+        """Waiting pictures that a moderator has ticked or crossed in Discord."""
+        waiting = {}
+        with self.lock:
+            for key, item in self.items.items():
+                if item.get("pending"):
+                    waiting.setdefault(item["msg"], []).append(key)
+        if not waiting or not self.is_open():
+            return
+        messages = {m["id"]: m for m in batch}
+        for mid, keys in waiting.items():
+            message = messages.get(mid)
+            if message is None:                                   # pushed out of the last 50 by the chat
+                try:
+                    message = discord(self.cfg["token"], f"/channels/{self.cfg['channel_id']}/messages/{mid}")
+                except DiscordError as e:
+                    if e.status != 404:
+                        raise
+                    self.drop(keys)
+                    continue
+            if self.mod_reacted(message, REJECT):                  # a cross wins over a tick
+                with self.lock:
+                    self.removed.update(keys)
+                    self.drop(keys)
+            elif self.mod_reacted(message, APPROVE):
+                for key in keys:
+                    self.show_picture(key)
 
     def only_emojis(self, text: str) -> list:
         """The emojis of a message that is nothing else, or []."""
@@ -358,7 +446,8 @@ class Audience:
         else:
             text = self.readable(message)
             if text:
-                self.add_item(mid, {"msg": mid, "user": message["author"]["id"], "name": name, "at": time.time() - age,
+                self.chats += 1
+                self.add_item(mid, {"n": self.chats, "msg": mid, "user": message["author"]["id"], "name": name, "at": time.time() - age,
                                     "kind": "chat", "text": CUSTOM_EMOJI.sub(r":\2:", text),
                                     "parts": self.parts(text), "live": show})
                 if show:
@@ -377,6 +466,8 @@ class Audience:
             if e.get("id") and e["id"] not in self.emojis:
                 continue
             more = r.get("count", 0) - record["reactions"].get(ident, 0)
+            if ident in (APPROVE, REJECT) and self.cfg["screen"]["approve"] and record["pictures"]:
+                continue
             if more > 0 and self.is_open():
                 pic = {"img": custom_emoji_url(e["id"], e.get("animated", False))} if e.get("id") else {"emoji": ident}
                 self.emit({"type": "emoji", "name": "", "n": min(more, 10), **pic})
@@ -413,6 +504,8 @@ class Audience:
                 self.take(message, show=self.primed)
             elif self.primed:
                 self.update(message, record)
+        if self.cfg["screen"]["approve"]:
+            self.check_approvals(batch)
         while len(self.seen) > 400:
             self.seen.popitem(last=False)
         self.primed = True
@@ -431,7 +524,9 @@ class Audience:
                 if self.configured():
                     self.poll_once()
                     self.highlight_if_due()
-                    delay = 1.5 if self.is_open() else 5.0
+                    self.votes.watch(*self.transport())
+                    self.votes.tick()
+                    delay = 1.5 if self.is_open() or self.votes.running() else 5.0
                 else:
                     self.status = "setup"
                     self.message = "Choose the channel" if self.cfg["token"] else "Not set up yet"
@@ -448,13 +543,26 @@ class Audience:
         with self.lock:
             self.items.clear(); self.media.clear(); self.seen.clear(); self.names.clear(); self.removed.clear()
             self.emojis, self.emojis_at = set(), 0.0
-            self.highlighted.clear()
+            self.guild, self.mods, self.reacted = None, {}, {}
+            self.votes.clear()
             self.primed = False
             self.emit({"type": "clear"})
         self.wake.set()
 
 
 hub = Audience()
+
+
+def song_started(setlists_path: str, item_id: str, child_index: Optional[int], start: float, end: float):
+    """Told by the app's Play: posts or lines up whatever votes go with the song that just started."""
+    try:
+        if not (hub.configured() and hub.is_open()):
+            return
+        with open(setlists_path, "r", encoding="utf-8") as f:
+            what = votes.cue(json.load(f), item_id, child_index)
+        hub.votes.song_started(item_id, what, start, end)
+    except Exception as e:                               # a vote must never get in the way of playing
+        print(f"audience vote error: {e}")
 
 
 # ── who may call what ────────────────────────────────────────────────────────
@@ -490,8 +598,17 @@ class ScreenChange(BaseModel):
     photo_secs: Optional[int] = Field(None, ge=3, le=120)
     chat_secs: Optional[int] = Field(None, ge=0, le=600)        # 0: stays until newer messages push it off
     approve: Optional[bool] = None
+    votes: Optional[bool] = None
     highlight_every: Optional[int] = Field(None, ge=0, le=1800)   # seconds; 0: never
     highlight_secs: Optional[int] = Field(None, ge=5, le=60)
+
+
+class VoteStart(BaseModel):
+    item_id: str = ""
+    question: str = ""
+    options: List[str]
+    secs: int = 60
+    when: str = "before"
 
 
 class VideoChange(BaseModel):
@@ -551,7 +668,9 @@ def register(app, valid_token):
     def overlay_feed(after: int = -1):
         with hub.lock:
             fresh = [e for e in hub.events if after >= 0 and e["seq"] > after]
-            return {"seq": hub.seq, "events": fresh, "screen": hub.cfg["screen"],
+            screen = hub.cfg["screen"]
+            vote = hub.votes.on_screen() if screen["votes"] and not screen["hidden"] else None
+            return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote,
                     "join_url": hub.cfg["join_url"], "page": page_stamp}
 
     @local.get("/overlay/media/{key}")
@@ -587,6 +706,7 @@ def register(app, valid_token):
             out = {"configured": hub.configured(), "status": hub.status, "message": hub.message,
                    "server": {"open": hub.is_open(), "words": cfg["words"], "blocked": len(cfg["blocked"])},
                    "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "waiting": len(waiting),
+                   "vote": hub.votes.snapshot(), "vote_error": hub.votes.error,
                    "video_behind": cfg["video_behind"], "local": is_local(request)}
         if out["local"]:           # the bot token itself is never sent back
             out |= {"has_token": bool(cfg["token"]), "guild_id": cfg["guild_id"], "channel_id": cfg["channel_id"],
@@ -601,8 +721,10 @@ def register(app, valid_token):
     def show(change: ShowChange):
         with hub.lock:
             if change.open is not None:
+                if change.open and not hub.is_open():
+                    hub.votes.new_show()                  # every marked song gets its vote again
                 hub.cfg["open_until"] = time.time() + OPEN_HOURS * 3600 if change.open else 0
-                hub.highlight_from = time.time()
+                hub.start_highlight_round()
             if change.words is not None:
                 hub.cfg["words"] = [w.strip() for w in change.words if w.strip()][:200]
             hub.save()
@@ -626,12 +748,32 @@ def register(app, valid_token):
         video_window.tidy(change.behind)
         return {"status": "ok"}
 
+    @control.post("/vote")
+    def vote_now(req: VoteStart):
+        """Post a vote right away (the "Send now" button)."""
+        if not hub.configured():
+            raise HTTPException(409, "Set up the Discord channel first")
+        if not hub.is_open():
+            raise HTTPException(409, "Open the show first")
+        vote = votes.clean(req.model_dump())
+        if not vote:
+            raise HTTPException(400, "A vote needs at least two different choices")
+        if not hub.votes.start(req.item_id or f"now-{time.time()}", vote):
+            raise HTTPException(502, hub.votes.error)
+        return {"status": "posted"}
+
+    @control.post("/vote/end")
+    def vote_end():
+        hub.votes.end()
+        hub.wake.set()
+        return {"status": "ended"}
+
     @control.post("/highlight")
     def highlight():
         if not hub.is_open() or hub.cfg["screen"]["hidden"] or not hub.cfg["screen"]["chat"]:
             raise HTTPException(409, "Open the show, with chat on screen, first")
         if not hub.highlight():
-            raise HTTPException(404, "No new chat message to pick yet")
+            raise HTTPException(404, "No new chat message since the last highlight")
         return {"status": "shown"}
 
     @control.post("/approve/{key}")
@@ -640,10 +782,8 @@ def register(app, valid_token):
             item = hub.items.get(key)
             if not item or not item.get("pending"):
                 raise HTTPException(404, "Already gone")
-            if not hub.is_open() or hub.cfg["screen"]["hidden"]:
+            if not hub.show_picture(key):
                 raise HTTPException(409, "Open the show and unhide the screen first")
-            item["pending"] = False
-            hub.emit({"type": "photo", "id": key, "name": item["name"], "video": item.get("video", False)})
         return {"status": "shown"}
 
     @control.post("/hide/{key}")
