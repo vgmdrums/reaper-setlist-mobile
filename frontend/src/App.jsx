@@ -1455,7 +1455,7 @@ function useDeviceSettings(sheets) {
            padLayout, setPadLayout, savedPads, savePad, deletePad };
 }
 
-function DeviceSettings({ ds, canControl }) {
+function DeviceSettings({ ds, canControl, onAudience }) {
   const { showSettings, closeSettings, sheetPrefs, updateSheetPrefs, listZoom, setListZoom, hotkeys, listeningFor, setListeningFor,
           typeOptions: sheetTypeOptions, canFullscreen, fullscreen, toggleFullscreen, clearHotkey,
           padLayout, setPadLayout, savedPads, savePad, deletePad } = ds;
@@ -1471,6 +1471,11 @@ function DeviceSettings({ ds, canControl }) {
               <button className="fm-close" onClick={closeSettings}>✕</button>
             </div>
             <div className="modal-body">
+              {onAudience && (<>
+              <div className="settings-section-title">AUDIENCE</div>
+              <button className="aud-open-btn" onClick={() => { closeSettings(); onAudience(); }}>Audience screen controls</button>
+              <p className="sd-hint">Chat, emojis and photos from the audience web page, shown over your video in OBS.</p>
+              </>)}
               <div className="settings-section-title">DISPLAY</div>
               <div className="settings-zoom">
                 <span>Setlist text size</span>
@@ -3734,6 +3739,21 @@ export default function App() {
   useBackClose(showFileMenu, () => setShowFileMenu(false));
   useBackClose(showProject, () => setShowProject(false));
   useBackClose(showConsole, () => setShowConsole(false));
+
+  // Audience interaction (chat / emojis / photos over the video): admin devices get the controls, and a header
+  // button once it's set up on the PC, lit while the show is open to the audience.
+  const [showAudience, setShowAudience] = useState(false);
+  const [audience, setAudience] = useState(null);
+  useBackClose(showAudience, () => setShowAudience(false));
+  useEffect(() => {
+    if (!isAdmin) { setAudience(null); return undefined; }
+    let stop = false;
+    const read = () => fetch(`${API}/audience/status`).then(r => (r.ok ? r.json() : null))
+      .then(d => { if (!stop && d) setAudience({ configured: d.configured, open: !!d.server?.open }); }).catch(() => {});
+    read();
+    const t = setInterval(read, 8000);
+    return () => { stop = true; clearInterval(t); };
+  }, [isAdmin, showAudience]);
   useBackClose(showDrawer, () => setShowDrawer(false));
   useBackClose(showNewSetlist, () => setShowNewSetlist(false));
   useBackClose(showInstructions, () => setShowInstructions(false));
@@ -3827,6 +3847,10 @@ export default function App() {
         {isAdmin && (
         <div className="header-right">
           {!narrow && launchButton}
+          {audience?.configured && (
+            <button className={`hdr-btn hdr-aud${audience.open ? " live" : ""}`} onClick={() => setShowAudience(true)}
+              title={audience.open ? "Audience show is OPEN" : "Audience screen"}>💬</button>
+          )}
           <button className="hdr-btn" onClick={() => openReaper(activeSetlist?.rppPath)} title="Launch Reaper">
             <span className="reaper-ico">▣</span>
           </button>
@@ -4396,7 +4420,17 @@ export default function App() {
         </span>
         <button className="mstage-settings-btn" onClick={() => ds.setShowSettings(true)} title="Settings">⚙</button>
       </div>
-      <DeviceSettings ds={ds} canControl={canControl} />
+      <DeviceSettings ds={ds} canControl={canControl} onAudience={isAdmin ? () => setShowAudience(true) : undefined} />
+      {showAudience && isAdmin && (
+        <div className="aud-overlay">
+          <div className="aud-bar">
+            <span>AUDIENCE</span>
+            <button className="fm-close" onClick={() => setShowAudience(false)} aria-label="Close">✕</button>
+          </div>
+          {/* served by the companion (audience_ui/panel.html); it uses this device's pairing */}
+          <iframe title="Audience controls" src="/audience-panel" />
+        </div>
+      )}
 
       {/* ── Overlays ── */}
       {showFileMenu && (

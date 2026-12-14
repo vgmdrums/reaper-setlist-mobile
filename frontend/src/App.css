@@ -2230,3 +2230,12 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .pad-save .modal-confirm:disabled { opacity: .4; }
 .pad-preview-wrap, .pad-chips, .pad-save, .settings-zoom { flex-shrink: 0; }
 .pad-preview-wrap { max-height: none; }
+
+/* ══ Audience controls (the companion's /audience-panel, shown over the app) ══ */
+.aud-overlay { position: fixed; inset: 0; z-index: 600; display: flex; flex-direction: column; background: var(--bg); }
+.aud-bar { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; font-family: var(--mono); font-size: 12px; letter-spacing: .18em; color: var(--text2); border-bottom: 1px solid var(--border); }
+.aud-bar .fm-close { min-width: 44px; min-height: 40px; }
+.android .aud-bar { padding-right: 68px; }
+.aud-overlay iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
+.aud-open-btn { min-height: 44px; border: 1px solid var(--border2); border-radius: 4px; background: var(--bg3); color: var(--text); font-family: var(--ui); font-size: 16px; font-weight: 700; cursor: pointer; flex-shrink: 0; }
+.hdr-btn.hdr-aud.live { border-color: var(--green); background: rgba(46,204,113,.18); box-shadow: 0 0 8px rgba(46,204,113,.5); }

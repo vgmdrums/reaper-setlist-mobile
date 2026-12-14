@@ -33,6 +33,9 @@ datas += [('static', 'static')]
 # machine's REAPER Scripts folder regardless of dev/frozen state.
 datas += [('genius_bridge.lua', '.')]
 
+# Audience interaction: the OBS overlay, its control page and the database setup script (audience.py).
+datas += [('audience_ui', 'audience_ui')]
+
 # Google's platform-tools adb (adb.exe + its two USB DLLs + NOTICE) so a
 # machine without the Android SDK can still tether a USB-connected phone/
 # tablet — main.py's usb_tether_loop uses it only when no system adb is found.
@@ -83,6 +86,8 @@ hiddenimports += [
     'pypdfium2',
     'pypdfium2_raw',
     'win32com.client',
+    'qrcode',
+    'qrcode.image.svg',
 ]
 
 a = Analysis(

@@ -113,6 +113,8 @@ class TrayApp:
             "Genius SetList Mobile",
             menu=pystray.Menu(
                 show_status_item,
+                pystray.MenuItem("Audience screen (OBS) controls…",
+                                 lambda *_: webbrowser.open(f"http://127.0.0.1:{os.environ.get('GENIUS_SETLIST_PORT') or 9760}/audience-panel")),
                 pystray.MenuItem("Quit", self._quit),
             ),
         )

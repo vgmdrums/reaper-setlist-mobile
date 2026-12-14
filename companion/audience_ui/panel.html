@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Audience controls</title>
+<style>
+  :root { --bg: #0a0a0c; --card: #121117; --line: #2a2933; --text: #eceaf4; --dim: #8f8da0; --pink: #ec4899; --green: #2ecc71; --red: #ef4444; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 "Barlow Condensed", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px 14px 40px; display: flex; flex-direction: column; gap: 14px; }
+  h2 { margin: 0; font-size: 12px; letter-spacing: .18em; color: var(--dim); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  button { font: inherit; font-weight: 700; color: var(--text); background: #1c1b23; border: 1px solid var(--line); border-radius: 8px; min-height: 44px; padding: 8px 14px; cursor: pointer; }
+  button:active { filter: brightness(1.4); }
+  .big { min-height: 60px; font-size: 20px; letter-spacing: .08em; }
+  .go { background: var(--green); border-color: var(--green); color: #05140b; }
+  .stop { background: var(--red); border-color: var(--red); color: #fff; }
+  .warn { border-color: var(--red); color: #ff9d9d; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row > button { flex: 1 1 130px; }
+  .row > input[type=text] { flex: 4 1 220px; width: auto; }
+  .status { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); flex-shrink: 0; }
+  .ok .dot { background: var(--green); } .error .dot { background: var(--red); }
+  label.check { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 16px; }
+  label.check input { width: 22px; height: 22px; accent-color: var(--green); }
+  input[type=text], textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .hint { color: var(--dim); font-size: 13px; margin: 0; }
+  .item { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .item img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; background: #000; flex-shrink: 0; }
+  .item .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .item b { color: #ff77c0; display: block; }
+  .item button { min-height: 40px; padding: 6px 10px; flex-shrink: 0; }
+  ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+  a { color: #7fb4ff; }
+  .hide { display: none !important; }
+  #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: #fff; color: #111; padding: 10px 16px; border-radius: 8px; font-weight: 700; max-width: 92vw; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <div class="status" id="status"><span class="dot"></span><span id="message">Loading…</span></div>
+    <button class="big go" id="openBtn">OPEN THE SHOW</button>
+    <p class="hint" id="openHint"></p>
+    <button class="big" id="hideBtn">HIDE EVERYTHING ON SCREEN</button>
+  </section>
+
+  <section>
+    <h2>WHAT THE AUDIENCE CAN SEND</h2>
+    <label class="check"><input type="checkbox" data-server="chat_on">Chat</label>
+    <label class="check"><input type="checkbox" data-server="photos_on">Photos</label>
+    <label class="check"><input type="checkbox" data-server="emojis_on">Emojis</label>
+    <h2>ON THE SCREEN</h2>
+    <label class="check"><input type="checkbox" data-screen="chat">Chat messages</label>
+    <label class="check"><input type="checkbox" data-screen="photos">Photos</label>
+    <label class="check"><input type="checkbox" data-screen="emojis">Emojis</label>
+    <label class="check"><input type="checkbox" data-screen="qr">"Scan to join" QR code (while the show is open)</label>
+    <button id="testBtn">Send a test to the screen</button>
+  </section>
+
+  <section>
+    <h2>LATEST FROM THE AUDIENCE</h2>
+    <p class="hint" id="empty">Nothing yet.</p>
+    <div id="items"></div>
+    <div class="row">
+      <button class="warn" id="clearBtn">Delete all</button>
+      <button id="unblockBtn">Unblock everyone</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>BLOCKED WORDS</h2>
+    <textarea id="words" rows="2" placeholder="Words to replace with ***, separated by commas"></textarea>
+    <button id="wordsBtn">Save blocked words</button>
+  </section>
+
+  <section id="setup" class="hide">
+    <h2>OBS</h2>
+    <p class="hint">In OBS add a <b>Browser</b> source above your REAPER video window, with this address, sized to your canvas (for example 1920 × 1080):</p>
+    <div class="row"><input type="text" id="overlayUrl" readonly><button data-copy="overlayUrl">Copy</button></div>
+
+    <h2>DATABASE SETUP (ONCE, ON THIS PC)</h2>
+    <ol class="hint">
+      <li>Make a free project at <a href="https://supabase.com/dashboard" target="_blank" rel="noopener">supabase.com</a>.</li>
+      <li>From <b>Project Settings → API</b>, paste the project URL and the publishable (anon) key below and press Save.</li>
+      <li>Press <b>Copy setup SQL</b>, paste it into Supabase's <b>SQL Editor</b> and press <b>Run</b>.</li>
+    </ol>
+    <input type="text" id="url" placeholder="https://xxxx.supabase.co" spellcheck="false">
+    <input type="text" id="key" placeholder="sb_publishable_…" spellcheck="false">
+    <p class="hint">Audience web page (the QR code points here):</p>
+    <input type="text" id="joinUrl" spellcheck="false">
+    <div class="row"><button id="saveBtn">Save</button><button id="sqlBtn">Copy setup SQL</button></div>
+    <textarea id="sql" class="hide" rows="6" readonly></textarea>
+  </section>
+</main>
+<div id="toast" class="hide"></div>
+<script>
+const $ = id => document.getElementById(id);
+const headers = { "Content-Type": "application/json" };
+// Inside the SetList app on a phone/tablet this page borrows the app's pairing; on the PC itself none is needed.
+const token = localStorage.getItem("pairToken"), device = localStorage.getItem("deviceId");
+if (token) headers.Authorization = "Bearer " + token;
+if (device) headers["X-Device-Id"] = device;
+
+let state = null, toastTimer = 0, filled = false;
+const thumbs = new Map();
+
+function toast(text) {
+  $("toast").textContent = text; $("toast").classList.remove("hide");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.add("hide"), 3500);
+}
+async function api(path, body) {
+  const r = await fetch("/audience" + path, body === undefined ? { headers, cache: "no-store" }
+    : { method: "POST", headers, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Error " + r.status);
+  return r;
+}
+async function send(path, body = {}, done) {
+  try { await api(path, body); if (done) toast(done); } catch (e) { toast(e.message); }
+  refresh();
+}
+async function thumb(img, id) {
+  if (!thumbs.has(id)) thumbs.set(id, api("/photo/" + id).then(r => r.blob()).then(b => URL.createObjectURL(b)));
+  try { img.src = await thumbs.get(id); } catch (e) { thumbs.delete(id); }
+}
+let listKey = "";
+function renderItems(items) {
+  const key = items.map(i => i.id).join();
+  if (key === listKey) return;
+  listKey = key;
+  $("empty").classList.toggle("hide", items.length > 0);
+  $("items").replaceChildren(...items.map(it => {
+    const row = document.createElement("div"); row.className = "item";
+    if (it.kind === "photo") { const img = document.createElement("img"); img.alt = "photo"; thumb(img, it.id); row.append(img); }
+    const what = document.createElement("div"); what.className = "what";
+    const who = document.createElement("b"); who.textContent = it.name;
+    what.append(who, document.createTextNode(it.kind === "photo" ? "sent a photo" : it.text));
+    const x = document.createElement("button"); x.textContent = "✕ Remove"; x.onclick = () => send("/hide/" + it.id);
+    const ban = document.createElement("button"); ban.textContent = "Block"; ban.className = "warn";
+    ban.onclick = () => send("/block/" + it.id, {}, it.name + " is blocked");
+    row.append(what, x, ban);
+    return row;
+  }));
+}
+function render(s) {
+  $("status").className = "status " + s.status;
+  $("message").textContent = s.message;
+  const open = s.server.open;
+  $("openBtn").textContent = open ? "CLOSE THE SHOW" : "OPEN THE SHOW";
+  $("openBtn").className = "big " + (open ? "stop" : "go");
+  $("openHint").textContent = open ? "The audience can send things now, and they appear on screen right away. Closes by itself after 8 hours."
+                                   : "Closed: the web page doesn't accept anything.";
+  $("hideBtn").textContent = s.screen.hidden ? "SCREEN IS HIDDEN — TAP TO SHOW" : "HIDE EVERYTHING ON SCREEN";
+  $("hideBtn").className = "big " + (s.screen.hidden ? "stop" : "");
+  document.querySelectorAll("[data-server]").forEach(c => c.checked = !!s.server[c.dataset.server]);
+  document.querySelectorAll("[data-screen]").forEach(c => c.checked = !!s.screen[c.dataset.screen]);
+  $("unblockBtn").textContent = "Unblock everyone (" + (s.server.blocked || 0) + ")";
+  if (document.activeElement !== $("words") && !$("words").dataset.dirty) $("words").value = (s.server.words || []).join(", ");
+  $("setup").classList.toggle("hide", !s.local);
+  if (s.local && !filled) {
+    filled = true;
+    $("overlayUrl").value = s.overlay_url; $("url").value = s.url; $("key").value = s.key; $("joinUrl").value = s.join_url;
+  }
+  renderItems(s.items);
+}
+let timer = 0;
+async function refresh() {
+  clearTimeout(timer);
+  try { state = await (await api("/status")).json(); render(state); }
+  catch (e) { $("status").className = "status error"; $("message").textContent = e.message; }
+  timer = setTimeout(refresh, 1500);
+}
+
+$("openBtn").onclick = () => send("/show", { open: !state?.server.open });
+$("hideBtn").onclick = () => send("/screen", { hidden: !state?.screen.hidden });
+document.querySelectorAll("[data-server]").forEach(c => c.onchange = () => send("/show", { [c.dataset.server]: c.checked }));
+document.querySelectorAll("[data-screen]").forEach(c => c.onchange = () => send("/screen", { [c.dataset.screen]: c.checked }));
+$("testBtn").onclick = () => send("/test", {}, "Test sent to the screen");
+// two taps (a confirm() box doesn't appear inside the Android app)
+$("clearBtn").onclick = () => {
+  const b = $("clearBtn");
+  if (b.dataset.sure) { delete b.dataset.sure; b.textContent = "Delete all"; return send("/clear", {}, "All deleted"); }
+  b.dataset.sure = "1"; b.textContent = "Tap again to delete all";
+  setTimeout(() => { delete b.dataset.sure; b.textContent = "Delete all"; }, 3000);
+};
+$("unblockBtn").onclick = () => send("/unblock", {}, "Everyone unblocked");
+$("words").oninput = () => { $("words").dataset.dirty = "1"; };
+$("wordsBtn").onclick = () => { delete $("words").dataset.dirty; send("/show", { words: $("words").value.split(",") }, "Saved"); };
+$("saveBtn").onclick = () => send("/setup", { url: $("url").value, key: $("key").value, join_url: $("joinUrl").value }, "Saved");
+
+async function copy(box) {
+  try { await navigator.clipboard.writeText(box.value); toast("Copied"); }
+  catch (e) { box.classList.remove("hide"); box.select(); if (document.execCommand("copy")) toast("Copied"); else toast("Select the text and copy it"); }
+}
+document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy($(b.dataset.copy)));
+$("sqlBtn").onclick = async () => {
+  try { $("sql").value = await (await api("/setup-sql")).text(); $("sql").classList.remove("hide"); copy($("sql")); }
+  catch (e) { toast(e.message); }
+};
+refresh();
+</script>
+</body>
+</html>

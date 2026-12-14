@@ -7,3 +7,4 @@ pystray>=0.19.5
 Pillow>=10.0.0
 pypdfium2>=4.30.0
 pywin32>=306
+qrcode>=7.4
