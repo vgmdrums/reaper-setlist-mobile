@@ -17,6 +17,8 @@
   .go { background: var(--green); border-color: var(--green); color: #05140b; }
   .stop { background: var(--red); border-color: var(--red); color: #fff; }
   .warn { border-color: var(--red); color: #ff9d9d; }
+  .pick { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 16px; }
+  .pick select { width: auto; flex: 0 0 180px; min-height: 44px; }
   .corners { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .corners button.on { background: var(--pink); border-color: var(--pink); color: #fff; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -55,6 +57,18 @@
     <label class="check"><input type="checkbox" data-screen="photos">Photos</label>
     <label class="check"><input type="checkbox" data-screen="emojis">Emojis</label>
     <label class="check"><input type="checkbox" data-screen="qr">"Scan to join" QR code</label>
+    <label class="pick">Each picture stays
+      <select data-secs="photo_secs">
+        <option value="5">5 seconds</option><option value="8">8 seconds</option><option value="12">12 seconds</option>
+        <option value="20">20 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option>
+      </select></label>
+    <label class="pick">Each chat message stays
+      <select data-secs="chat_secs">
+        <option value="10">10 seconds</option><option value="15">15 seconds</option><option value="25">25 seconds</option>
+        <option value="45">45 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option>
+        <option value="0">Until pushed off</option>
+      </select></label>
+    <p class="hint">Pictures show one at a time; when more than four are waiting they move twice as fast.</p>
     <p class="hint">Where the QR code goes:</p>
     <div class="corners">
       <button data-corner="tl">↖ Top left</button><button data-corner="tr">Top right ↗</button>
@@ -171,6 +185,7 @@ function render(s) {
   $("hideBtn").textContent = s.screen.hidden ? "SCREEN IS HIDDEN — TAP TO SHOW" : "HIDE EVERYTHING ON SCREEN";
   $("hideBtn").className = "big " + (s.screen.hidden ? "stop" : "");
   document.querySelectorAll("[data-screen]").forEach(c => c.checked = !!s.screen[c.dataset.screen]);
+  document.querySelectorAll("[data-secs]").forEach(el => { if (document.activeElement !== el) el.value = String(s.screen[el.dataset.secs]); });
   document.querySelectorAll("[data-corner]").forEach(b => {
     const on = b.dataset.corner === (s.screen.qr_pos || "br");
     b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
@@ -215,6 +230,7 @@ $("hideBtn").onclick = () => send("/screen", { hidden: !state?.screen.hidden });
 document.querySelectorAll("[data-screen]").forEach(c => c.onchange = () => send("/screen", { [c.dataset.screen]: c.checked }));
 $("behind").onchange = () => send("/video", { behind: $("behind").checked });
 document.querySelectorAll("[data-corner]").forEach(b => b.onclick = () => send("/screen", { qr: true, qr_pos: b.dataset.corner }));
+document.querySelectorAll("[data-secs]").forEach(el => el.onchange = () => { el.blur(); send("/screen", { [el.dataset.secs]: Number(el.value) }); });
 $("testBtn").onclick = () => send("/test", {}, "Test sent to the screen");
 // two taps (a confirm() box doesn't appear inside the Android app)
 $("clearBtn").onclick = () => {

@@ -17,7 +17,7 @@ from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import pairing
 import video_window
@@ -127,7 +127,8 @@ class Audience:
                         stored = json.load(f)
                 except (OSError, ValueError):
                     stored = {}
-                screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br"}
+                screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br",
+                          "photo_secs": 8, "chat_secs": 25}
                 screen.update(stored.get("screen") or {})
                 join = stored.get("join_url", "")
                 self._cfg = {
@@ -421,6 +422,8 @@ class ScreenChange(BaseModel):
     emojis: Optional[bool] = None
     qr: Optional[bool] = None
     qr_pos: Optional[Literal["tl", "tr", "bl", "br"]] = None
+    photo_secs: Optional[int] = Field(None, ge=3, le=120)
+    chat_secs: Optional[int] = Field(None, ge=0, le=600)        # 0: stays until newer messages push it off
 
 
 class VideoChange(BaseModel):

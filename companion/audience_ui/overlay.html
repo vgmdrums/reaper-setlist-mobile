@@ -50,7 +50,7 @@
   <div id="photos"></div>
   <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
 <script>
-const CHAT_MAX = 6, CHAT_MS = 25000, PHOTO_MS = 8000, EMOJI_MAX = 90;
+const CHAT_MAX = 6, EMOJI_MAX = 90;
 const $ = id => document.getElementById(id);
 let page = "", seq = -1, screen = {}, joinUrl = "", photoQueue = [], showing = null, photoTimer = 0;
 
@@ -74,7 +74,7 @@ function addChat(ev) {
   m.append(el("b", "", ev.name), body);
   $("chat").append(m);
   while ($("chat").children.length > CHAT_MAX) $("chat").firstChild.remove();
-  setTimeout(() => dropMsg(m), CHAT_MS);
+  if (screen.chat_secs !== 0) setTimeout(() => dropMsg(m), (screen.chat_secs || 25) * 1000);
 }
 function addEmoji(ev) {
   for (let i = 0; i < Math.min(ev.n || 1, 10); i++) {
@@ -105,7 +105,8 @@ function nextPhoto() {
   $("photos").append(card);
   showing = card;
   // a long queue moves faster, so a busy moment doesn't run minutes behind
-  photoTimer = setTimeout(nextPhoto, photoQueue.length > 4 ? PHOTO_MS / 2 : PHOTO_MS);
+  const secs = screen.photo_secs || 8;
+  photoTimer = setTimeout(nextPhoto, 1000 * (photoQueue.length > 4 ? Math.max(3, secs / 2) : secs));
 }
 function clearAll() {
   photoQueue = [];
