@@ -6,10 +6,14 @@ that channel over Discord's REST API, and the companion serves what it finds to 
 (http://127.0.0.1:<port>/overlay), added in OBS as a Browser Source over the REAPER video window. It also serves
 the control page (/audience-panel): open/close the show, hide the screen, remove or block, and first-time setup.
 
+Pictures (photos, GIFs, stickers) wait for a tap of approval in the controls before they are shown, unless that
+is switched off. Custom emoji pictures are only shown when they are this server's own, and animations only when
+they come from Discord's GIF button (uploaded GIF files and pictures linked from other websites are left off).
+
 Nothing is posted, changed or deleted in Discord. "Remove" and "Block" here only concern what goes on screen;
 a message deleted in Discord leaves the screen too.
 """
-import hashlib, io, json, os, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, io, json, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -29,7 +33,8 @@ LOOPBACK = ("127.0.0.1", "::1", "localhost")
 FRESH_SECONDS = 45                  # older than this when first seen (e.g. the app just started): not for the screen
 OPEN_HOURS = 8
 MAX_MEDIA = 12 * 1024 * 1024
-MEDIA_HOSTS = ("cdn.discordapp.com", ".discordapp.net", "media.tenor.com", ".giphy.com")
+MEDIA_HOSTS = ("cdn.discordapp.com", ".discordapp.net", ".klipy.com", "media.tenor.com", ".giphy.com")
+GIF_SOURCES = ("klipy.com", "tenor.com", "giphy.com")      # what Discord's GIF button (and /giphy) posts
 # bot permissions asked for: View Channel, Read Message History, Create Invite
 BOT_PERMISSIONS = (1 << 10) | (1 << 16) | 1
 MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
@@ -57,6 +62,21 @@ def allowed_media(url: str) -> bool:
     if p.scheme != "https" and host != "127.0.0.1":
         return False
     return any(host == h or (h.startswith(".") and host.endswith(h)) for h in MEDIA_HOSTS)
+
+
+def from_gif_button(url: str) -> bool:
+    host = (urllib.parse.urlparse(url or "").hostname or "").lower()
+    return any(host == s or host.endswith("." + s) for s in GIF_SOURCES)
+
+
+def is_animated(data: bytes) -> bool:
+    """True for an animation, and for anything that can't be read as a picture at all."""
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            return bool(getattr(img, "is_animated", False))
+    except Exception:
+        return True
 
 
 def age_of(message: dict) -> float:
@@ -113,6 +133,9 @@ class Audience:
         self.seen = OrderedDict()           # message id -> what it looked like last time
         self.names = {}                     # user id -> name in the server
         self.removed = set()                # keys taken off the screen here: never again
+        self.emojis, self.emojis_at = set(), 0.0      # ids of the server's own emojis
+        self.highlighted = set()            # keys already put in the spotlight
+        self.highlight_from = time.time()   # the next one is due this long after
         self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
         self.downloads = ThreadPoolExecutor(max_workers=3)
@@ -128,7 +151,8 @@ class Audience:
                 except (OSError, ValueError):
                     stored = {}
                 screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br",
-                          "photo_secs": 8, "chat_secs": 25}
+                          "photo_secs": 8, "chat_secs": 25, "approve": True,
+                          "highlight_every": 120, "highlight_secs": 10}
                 screen.update(stored.get("screen") or {})
                 join = stored.get("join_url", "")
                 self._cfg = {
@@ -181,6 +205,27 @@ class Audience:
                 self.media.pop(key, None)
                 self.emit({"type": "remove", "id": key})
 
+    def highlight(self) -> bool:
+        """Puts one chat message from this show, picked at random, up big. False if there's nothing new to pick."""
+        with self.lock:
+            fresh = [k for k, it in self.items.items()
+                     if it["kind"] == "chat" and it.get("live") and k not in self.highlighted]
+            if not fresh:
+                return False
+            key = random.choice(fresh)
+            self.highlighted.add(key)
+            self.highlight_from = time.time()
+            screen = self.cfg["screen"]
+            self.emit({"type": "highlight", "id": key, "name": self.items[key]["name"], "parts": self.items[key]["parts"],
+                       "secs": screen["highlight_secs"]})
+        return True
+
+    def highlight_if_due(self):
+        screen = self.cfg["screen"]
+        every = screen["highlight_every"]
+        if every and screen["chat"] and not screen["hidden"] and self.is_open() and time.time() - self.highlight_from >= every:
+            self.highlight()
+
     def name_of(self, author: dict) -> str:
         """Their name in this server."""
         uid = author["id"]
@@ -209,22 +254,30 @@ class Audience:
         text = re.sub(r"^\s*(?:>{1,3}|#{1,3}|-#)\s+", "", text, flags=re.MULTILINE)
         return self.clean(" ".join(text.split()))[:180]
 
-    @staticmethod
-    def only_emojis(text: str) -> list:
+    def refresh_emojis(self):
+        if time.time() - self.emojis_at < 300:
+            return
+        self.emojis_at = time.time()
+        try:
+            self.emojis = {e["id"] for e in discord(self.cfg["token"], f"/guilds/{self.cfg['guild_id']}/emojis")}
+        except DiscordError:
+            pass
+
+    def only_emojis(self, text: str) -> list:
         """The emojis of a message that is nothing else, or []."""
-        found = [{"img": custom_emoji_url(m[3], bool(m[1]))} for m in CUSTOM_EMOJI.finditer(text)]
+        found = [{"img": custom_emoji_url(m[3], bool(m[1]))} for m in CUSTOM_EMOJI.finditer(text) if m[3] in self.emojis]
         rest = CUSTOM_EMOJI.sub("", text)
         found += [{"emoji": e} for e in UNICODE_EMOJI.findall(rest)]
         return found if found and not UNICODE_EMOJI.sub("", rest).strip() else []
 
-    @staticmethod
-    def parts(text: str) -> list:
+    def parts(self, text: str) -> list:
         """Text with the server's own emojis as pictures."""
         out, last = [], 0
         for m in CUSTOM_EMOJI.finditer(text):
             if m.start() > last:
                 out.append({"t": text[last:m.start()]})
-            out.append({"img": custom_emoji_url(m[3], bool(m[1])), "t": f":{m[2]}:"})
+            picture = {"img": custom_emoji_url(m[3], bool(m[1]))} if m[3] in self.emojis else {}
+            out.append({**picture, "t": f":{m[2]}:"})     # another server's emoji stays as its name
             last = m.end()
         if last < len(text):
             out.append({"t": text[last:]})
@@ -232,32 +285,33 @@ class Audience:
 
     @staticmethod
     def pictures(message: dict) -> list:
-        """(url, kind) for the photos, GIFs and stickers of a message."""
+        """(url, kind) for the photos (kind "upload"), GIF button GIFs and stickers of a message."""
         found = []
         for a in message.get("attachments") or []:
             kind = (a.get("content_type") or "").split(";")[0]
-            if not kind.startswith("image/") or a.get("filename", "").startswith("SPOILER_"):
+            if not kind.startswith("image/") or kind == "image/gif" or a.get("filename", "").startswith("SPOILER_"):
                 continue
             url = a.get("proxy_url") or a.get("url") or ""
-            if url and kind != "image/gif":          # a screen-sized copy (and iPhone formats become viewable)
+            if url:                                  # a screen-sized copy (and iPhone formats become viewable)
                 url += ("&" if "?" in url else "?") + "format=webp"
                 w, h = a.get("width") or 0, a.get("height") or 0
                 if max(w, h) > 1200:
                     k = 1200 / max(w, h)
                     url += f"&width={int(w * k)}&height={int(h * k)}"
-            found.append((url, "image"))
+            found.append((url, "upload"))
         for e in message.get("embeds") or []:
-            if e.get("type") == "gifv" and (e.get("video") or {}).get("url"):
-                found.append((e["video"].get("proxy_url") or e["video"]["url"], "video"))
-            elif e.get("type") == "image" and (e.get("thumbnail") or {}).get("url"):
-                found.append((e["thumbnail"].get("proxy_url") or e["thumbnail"]["url"], "image"))
+            # link previews from anywhere else are never shown
+            for part in (e.get("video"), e.get("image"), e.get("thumbnail")):
+                if part and from_gif_button(part.get("url")):
+                    found.append((part.get("proxy_url") or part["url"], "gif"))
+                    break
         for s in message.get("sticker_items") or []:
             ext = {1: "png", 2: "png", 4: "gif"}.get(s.get("format_type"))
             if ext:
-                found.append((f"https://media.discordapp.net/stickers/{s['id']}.{ext}?size=320", "image"))
+                found.append((f"https://media.discordapp.net/stickers/{s['id']}.{ext}?size=320", "sticker"))
         return [(u, k) for u, k in found if u and allowed_media(u)][:4]
 
-    def fetch_picture(self, key: str, url: str, item: dict, show: bool):
+    def fetch_picture(self, key: str, url: str, kind: str, item: dict, show: bool):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": AGENT})
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -270,20 +324,24 @@ class Audience:
         video = ctype == "video/mp4"
         if len(data) > MAX_MEDIA or not (video or (ctype.startswith("image/") and "svg" not in ctype)):
             return
+        if kind == "upload" and (video or is_animated(data)):
+            return                                           # an uploaded animation: only the GIF button's are allowed
         with self.lock:
             if key in self.removed or item["msg"] not in self.seen:
                 return                                       # removed or deleted while it was downloading
             self.media[key] = (data, ctype)
-            self.add_item(key, {**item, "video": video})
-            if show and self.is_open():
+            live = show and self.is_open()
+            pending = live and self.cfg["screen"]["approve"]        # waits for a tap in the controls
+            self.add_item(key, {**item, "video": video, "pending": pending})
+            if live and not pending:
                 self.emit({"type": "photo", "id": key, "name": item["name"], "video": video})
 
     def queue_pictures(self, message: dict, show: bool, skip: int = 0):
         author = message["author"]
         base = {"msg": message["id"], "user": author["id"], "name": self.name_of(author),
                 "at": time.time() - age_of(message), "kind": "photo", "text": ""}
-        for n, (url, _kind) in list(enumerate(self.pictures(message), 1))[skip:]:
-            self.downloads.submit(self.fetch_picture, f"{message['id']}-{n}", url, base, show)
+        for n, (url, kind) in list(enumerate(self.pictures(message), 1))[skip:]:
+            self.downloads.submit(self.fetch_picture, f"{message['id']}-{n}", url, kind, base, show)
 
     def take(self, message: dict, show: bool):
         """A message seen for the first time."""
@@ -301,7 +359,8 @@ class Audience:
             text = self.readable(message)
             if text:
                 self.add_item(mid, {"msg": mid, "user": message["author"]["id"], "name": name, "at": time.time() - age,
-                                    "kind": "chat", "text": CUSTOM_EMOJI.sub(r":\2:", text)})
+                                    "kind": "chat", "text": CUSTOM_EMOJI.sub(r":\2:", text),
+                                    "parts": self.parts(text), "live": show})
                 if show:
                     self.emit({"type": "chat", "id": mid, "name": name, "parts": self.parts(text)})
         if self.pictures(message):
@@ -315,6 +374,8 @@ class Audience:
         for r in message.get("reactions") or []:
             e = r.get("emoji") or {}
             ident = e.get("id") or e.get("name")
+            if e.get("id") and e["id"] not in self.emojis:
+                continue
             more = r.get("count", 0) - record["reactions"].get(ident, 0)
             if more > 0 and self.is_open():
                 pic = {"img": custom_emoji_url(e["id"], e.get("animated", False))} if e.get("id") else {"emoji": ident}
@@ -322,7 +383,7 @@ class Audience:
         if (message.get("content") or "") != record["content"] and mid in self.items:
             text = self.readable(message)
             with self.lock:
-                self.items[mid]["text"] = CUSTOM_EMOJI.sub(r":\2:", text)
+                self.items[mid].update(text=CUSTOM_EMOJI.sub(r":\2:", text), parts=self.parts(text))
             self.emit({"type": "edit", "id": mid, "parts": self.parts(text)})
         if len(self.pictures(message)) > record["pictures"]:      # Discord adds GIF previews a moment after posting
             self.queue_pictures(message, age_of(message) < FRESH_SECONDS, skip=record["pictures"])
@@ -333,6 +394,7 @@ class Audience:
                               for r in message.get("reactions") or []}}
 
     def poll_once(self):
+        self.refresh_emojis()
         channel = self.cfg["channel_id"]
         batch = discord(self.cfg["token"], f"/channels/{channel}/messages?limit=50")
         if channel != self.cfg["channel_id"]:
@@ -368,6 +430,7 @@ class Audience:
             try:
                 if self.configured():
                     self.poll_once()
+                    self.highlight_if_due()
                     delay = 1.5 if self.is_open() else 5.0
                 else:
                     self.status = "setup"
@@ -384,6 +447,8 @@ class Audience:
     def reset(self):
         with self.lock:
             self.items.clear(); self.media.clear(); self.seen.clear(); self.names.clear(); self.removed.clear()
+            self.emojis, self.emojis_at = set(), 0.0
+            self.highlighted.clear()
             self.primed = False
             self.emit({"type": "clear"})
         self.wake.set()
@@ -424,6 +489,9 @@ class ScreenChange(BaseModel):
     qr_pos: Optional[Literal["tl", "tr", "bl", "br"]] = None
     photo_secs: Optional[int] = Field(None, ge=3, le=120)
     chat_secs: Optional[int] = Field(None, ge=0, le=600)        # 0: stays until newer messages push it off
+    approve: Optional[bool] = None
+    highlight_every: Optional[int] = Field(None, ge=0, le=1800)   # seconds; 0: never
+    highlight_secs: Optional[int] = Field(None, ge=5, le=60)
 
 
 class VideoChange(BaseModel):
@@ -511,12 +579,14 @@ def register(app, valid_token):
     def status(request: Request):
         cfg = hub.cfg
         with hub.lock:
-            items = [{"id": key, "kind": it["kind"], "name": it["name"], "text": it["text"],
-                      "video": it.get("video", False), "age": int(time.time() - it["at"])}
-                     for key, it in reversed(list(hub.items.items()))][:40]
+            rows = [{"id": key, "kind": it["kind"], "name": it["name"], "text": it["text"],
+                     "video": it.get("video", False), "pending": it.get("pending", False),
+                     "age": int(time.time() - it["at"])} for key, it in hub.items.items()]
+            waiting = [r for r in rows if r["pending"]]                   # oldest first: it's a queue
+            items = waiting[:30] + [r for r in reversed(rows) if not r["pending"]][:40]
             out = {"configured": hub.configured(), "status": hub.status, "message": hub.message,
                    "server": {"open": hub.is_open(), "words": cfg["words"], "blocked": len(cfg["blocked"])},
-                   "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items,
+                   "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "waiting": len(waiting),
                    "video_behind": cfg["video_behind"], "local": is_local(request)}
         if out["local"]:           # the bot token itself is never sent back
             out |= {"has_token": bool(cfg["token"]), "guild_id": cfg["guild_id"], "channel_id": cfg["channel_id"],
@@ -532,6 +602,7 @@ def register(app, valid_token):
         with hub.lock:
             if change.open is not None:
                 hub.cfg["open_until"] = time.time() + OPEN_HOURS * 3600 if change.open else 0
+                hub.highlight_from = time.time()
             if change.words is not None:
                 hub.cfg["words"] = [w.strip() for w in change.words if w.strip()][:200]
             hub.save()
@@ -554,6 +625,26 @@ def register(app, valid_token):
             hub.save()
         video_window.tidy(change.behind)
         return {"status": "ok"}
+
+    @control.post("/highlight")
+    def highlight():
+        if not hub.is_open() or hub.cfg["screen"]["hidden"] or not hub.cfg["screen"]["chat"]:
+            raise HTTPException(409, "Open the show, with chat on screen, first")
+        if not hub.highlight():
+            raise HTTPException(404, "No new chat message to pick yet")
+        return {"status": "shown"}
+
+    @control.post("/approve/{key}")
+    def approve(key: str):
+        with hub.lock:
+            item = hub.items.get(key)
+            if not item or not item.get("pending"):
+                raise HTTPException(404, "Already gone")
+            if not hub.is_open() or hub.cfg["screen"]["hidden"]:
+                raise HTTPException(409, "Open the show and unhide the screen first")
+            item["pending"] = False
+            hub.emit({"type": "photo", "id": key, "name": item["name"], "video": item.get("video", False)})
+        return {"status": "shown"}
 
     @control.post("/hide/{key}")
     def hide(key: str):
@@ -608,6 +699,8 @@ def register(app, valid_token):
                   "parts": [{"t": "This is where the audience chat shows up 🤘"}]})
         hub.emit({"type": "emoji", "name": "Test", "emoji": "🔥", "n": 8})
         hub.emit({"type": "photo", "id": "test", "name": "Test photo", "video": False})
+        hub.emit({"type": "highlight", "id": "test-highlight", "name": "Test", "secs": hub.cfg["screen"]["highlight_secs"],
+                  "parts": [{"t": "A highlighted message looks like this"}]})
         return {"status": "sent"}
 
     # ── setup, on the PC only ──

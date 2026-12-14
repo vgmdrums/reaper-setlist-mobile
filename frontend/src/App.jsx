@@ -3749,9 +3749,9 @@ export default function App() {
     if (!isAdmin) { setAudience(null); return undefined; }
     let stop = false;
     const read = () => fetch(`${API}/audience/status`).then(r => (r.ok ? r.json() : null))
-      .then(d => { if (!stop && d) setAudience({ configured: d.configured, open: !!d.server?.open }); }).catch(() => {});
+      .then(d => { if (!stop && d) setAudience({ configured: d.configured, open: !!d.server?.open, waiting: d.waiting || 0 }); }).catch(() => {});
     read();
-    const t = setInterval(read, 8000);
+    const t = setInterval(read, 5000);
     return () => { stop = true; clearInterval(t); };
   }, [isAdmin, showAudience]);
   useBackClose(showDrawer, () => setShowDrawer(false));
@@ -3849,7 +3849,9 @@ export default function App() {
           {!narrow && launchButton}
           {audience?.configured && (
             <button className={`hdr-btn hdr-aud${audience.open ? " live" : ""}`} onClick={() => setShowAudience(true)}
-              title={audience.open ? "Audience show is OPEN" : "Audience screen"}>💬</button>
+              title={audience.open ? "Audience show is OPEN" : "Audience screen"}>
+              💬{audience.waiting > 0 && <span className="aud-badge">{audience.waiting}</span>}
+            </button>
           )}
           <button className="hdr-btn" onClick={() => openReaper(activeSetlist?.rppPath)} title="Launch Reaper">
             <span className="reaper-ico">▣</span>

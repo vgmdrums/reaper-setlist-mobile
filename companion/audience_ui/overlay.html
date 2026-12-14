@@ -17,6 +17,16 @@
   .float img { height: 8vmin; width: auto; display: block; }
   .msg.gone { opacity: 0; }
   @keyframes msg-in { from { opacity: 0; transform: translateX(-6vmin); } }
+  /* one message picked out, big, at the top centre (clear of the chat, the pictures and the code's corners) */
+  .spot { position: absolute; top: 5vmin; left: 50%; box-sizing: border-box; width: max-content; max-width: 84vmin;
+          padding: 2.2vmin 3.6vmin 2.6vmin; border-radius: 3vmin; background: rgba(10, 8, 14, .9); border: .7vmin solid #ec4899;
+          box-shadow: 0 0 5vmin rgba(236, 72, 153, .65), 0 1.4vmin 4vmin rgba(0, 0, 0, .6); text-align: center;
+          transform: translateX(-50%); animation: spot-in .6s cubic-bezier(.2, 1.5, .4, 1) both; transition: opacity .6s; }
+  .spot b { display: block; color: #ff77c0; font-size: 3.2vmin; margin-bottom: .6vmin; }
+  .spot span { display: block; font-size: 5vmin; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+  .spot img { height: 6vmin; width: auto; vertical-align: -1.2vmin; }
+  .spot.gone { opacity: 0; }
+  @keyframes spot-in { from { opacity: 0; transform: translateX(-50%) scale(.4); } }
   .float { position: absolute; bottom: -8vmin; font-size: 7vmin; line-height: 1; will-change: transform, opacity;
            animation: rise var(--t) linear forwards; filter: drop-shadow(0 0 1vmin rgba(0, 0, 0, .5)); }
   @keyframes rise {
@@ -48,6 +58,7 @@
   <div id="chat"></div>
   <div id="emojis"></div>
   <div id="photos"></div>
+  <div id="spot"></div>
   <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
 <script>
 const CHAT_MAX = 6, EMOJI_MAX = 90;
@@ -75,6 +86,16 @@ function addChat(ev) {
   $("chat").append(m);
   while ($("chat").children.length > CHAT_MAX) $("chat").firstChild.remove();
   if (screen.chat_secs !== 0) setTimeout(() => dropMsg(m), (screen.chat_secs || 25) * 1000);
+}
+let spotTimer = 0;
+function addSpot(ev) {
+  clearTimeout(spotTimer);
+  const card = el("div", "spot"), body = el("span");
+  card.dataset.id = ev.id;
+  fill(body, ev.parts);
+  card.append(el("b", "", "★ " + ev.name), body);
+  $("spot").replaceChildren(card);
+  spotTimer = setTimeout(() => { card.classList.add("gone"); setTimeout(() => card.remove(), 600); }, (ev.secs || 10) * 1000);
 }
 function addEmoji(ev) {
   for (let i = 0; i < Math.min(ev.n || 1, 10); i++) {
@@ -111,23 +132,26 @@ function nextPhoto() {
 function clearAll() {
   photoQueue = [];
   clearTimeout(photoTimer); showing = null;
-  for (const id of ["chat", "emojis", "photos"]) $(id).replaceChildren();
+  clearTimeout(spotTimer);
+  for (const id of ["chat", "emojis", "photos", "spot"]) $(id).replaceChildren();
 }
 function remove(id) {
   photoQueue = photoQueue.filter(p => p.id !== id);
-  document.querySelectorAll('.msg[data-id="' + id + '"]').forEach(e => e.remove());
+  document.querySelectorAll('.msg[data-id="' + id + '"], .spot[data-id="' + id + '"]').forEach(e => e.remove());
   if (showing && showing.dataset.id === id) { showing.remove(); showing = null; nextPhoto(); }
 }
 function handle(ev) {
   if (ev.type === "clear") return clearAll();
   if (ev.type === "remove") return remove(ev.id);
   if (ev.type === "edit") {
-    const body = document.querySelector('.msg[data-id="' + ev.id + '"] span');
-    if (body) { body.replaceChildren(); fill(body, ev.parts); }
+    for (const body of document.querySelectorAll('.msg[data-id="' + ev.id + '"] span, .spot[data-id="' + ev.id + '"] span')) {
+      body.replaceChildren(); fill(body, ev.parts);
+    }
     return;
   }
   if (screen.hidden) return;
   if (ev.type === "chat" && screen.chat) addChat(ev);
+  else if (ev.type === "highlight" && screen.chat) addSpot(ev);
   else if (ev.type === "emoji" && screen.emojis) addEmoji(ev);
   else if (ev.type === "photo" && screen.photos) {
     photoQueue.push(ev);
@@ -140,6 +164,7 @@ function apply(data) {
   $("chat").classList.toggle("hide", screen.hidden || !screen.chat);
   $("emojis").classList.toggle("hide", screen.hidden || !screen.emojis);
   $("photos").classList.toggle("hide", screen.hidden || !screen.photos);
+  $("spot").classList.toggle("hide", screen.hidden || !screen.chat);
   const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr && !!data.join_url;
   $("qr").className = corner + (showQr ? "" : " hide");
   document.body.dataset.qr = showQr ? corner : "";
