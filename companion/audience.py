@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
 import pairing
+import video_window
 
 DEFAULT_JOIN_URL = "https://kyleonkit.github.io/lamegenie/"
 UI_DIR = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "audience_ui")
@@ -54,7 +55,8 @@ class Audience:
                 screen.update(stored.get("screen") or {})
                 self._cfg = {"url": stored.get("url", ""), "key": stored.get("key", ""),
                              "admin_key": stored.get("admin_key") or secrets.token_urlsafe(24),
-                             "join_url": stored.get("join_url") or DEFAULT_JOIN_URL, "screen": screen}
+                             "join_url": stored.get("join_url") or DEFAULT_JOIN_URL, "screen": screen,
+                             "video_behind": bool(stored.get("video_behind"))}
                 if not stored.get("admin_key"):
                     self.save()
             return self._cfg
@@ -226,6 +228,10 @@ class ScreenChange(BaseModel):
     qr: Optional[bool] = None
 
 
+class VideoChange(BaseModel):
+    behind: bool
+
+
 class Setup(BaseModel):
     url: str
     key: str
@@ -291,7 +297,8 @@ def register(app, valid_token):
             items = [{k: v for k, v in it.items() if k not in ("device", "at")} | {"age": int(time.time() - it["at"])}
                      for it in reversed(list(hub.items.values())) if it["kind"] != "emoji"][:40]
             out = {"configured": hub.configured(), "status": hub.status, "message": hub.message, "server": hub.server,
-                   "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "local": local_pc}
+                   "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "local": local_pc,
+                   "video_behind": cfg["video_behind"]}
         if local_pc:
             out |= {"url": cfg["url"], "key": cfg["key"], "overlay_url": f"http://127.0.0.1:{request.url.port or 80}/overlay"}
         return out
@@ -318,6 +325,14 @@ def register(app, valid_token):
             hub.save()
             if change.hidden:
                 hub.emit({"type": "clear"})
+        return {"status": "ok"}
+
+    @control.post("/video")
+    def video(change: VideoChange):
+        with hub.lock:
+            hub.cfg["video_behind"] = change.behind
+            hub.save()
+        video_window.tidy(change.behind)
         return {"status": "ok"}
 
     @control.post("/hide/{item_id}")

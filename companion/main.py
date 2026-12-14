@@ -25,11 +25,12 @@ from typing import Dict, List, Optional
 import pairing
 import sheets
 import audience
+import video_window
 
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -125,39 +126,14 @@ def _bridge_monitor():
         except Exception:
             pass
 
-# ── REAPER's video window in OBS ──────────────────────────────────────────────
-# REAPER makes its Video Window a "tool window", which OBS leaves out of the Window Capture list. Clearing that
-# one style flag (nothing moves, nothing in REAPER changes) lets OBS capture it and do the full-screening itself.
-def list_video_window_for_obs() -> int:
-    """Returns how many video windows were changed. Windows only; a no-op anywhere else."""
-    if sys.platform != "win32":
-        return 0
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.WinDLL("user32")
-    u.FindWindowExW.restype = wintypes.HWND
-    u.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
-    u.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-    u.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
-    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-    changed, h = 0, None
-    while True:
-        h = u.FindWindowExW(None, h, "REAPERVideoMainwnd", None)
-        if not h:
-            return changed
-        ex = u.GetWindowLongW(h, -20)                      # GWL_EXSTYLE
-        if ex & 0x80:                                      # WS_EX_TOOLWINDOW
-            u.SetWindowLongW(h, -20, ex & ~0x80)
-            u.SetWindowPos(h, None, 0, 0, 0, 0, 0x37)      # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
-            changed += 1
-
+# ── REAPER's video window in OBS (video_window.py) ───────────────────────────
 def _video_window_loop():
     while True:
         try:
-            list_video_window_for_obs()
+            video_window.tidy(audience.hub.cfg["video_behind"])
         except Exception:
             pass
-        time.sleep(3)
+        time.sleep(2)
 
 def bridge_connected() -> bool:
     try:

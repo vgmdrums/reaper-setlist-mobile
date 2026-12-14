@@ -76,6 +76,12 @@
     <button id="wordsBtn">Save blocked words</button>
   </section>
 
+  <section>
+    <h2>REAPER VIDEO (FOR OBS)</h2>
+    <label class="check"><input type="checkbox" id="behind">Hide REAPER's video window behind REAPER</label>
+    <p class="hint">Keeps it full HD and out of sight. Capture it in OBS with a Window Capture source. It has to stay open in REAPER.</p>
+  </section>
+
   <section id="setup" class="hide">
     <h2>OBS</h2>
     <p class="hint">In OBS add a <b>Browser</b> source above your REAPER video window, with this address, sized to your canvas (for example 1920 × 1080):</p>
@@ -158,6 +164,7 @@ function render(s) {
   document.querySelectorAll("[data-screen]").forEach(c => c.checked = !!s.screen[c.dataset.screen]);
   $("unblockBtn").textContent = "Unblock everyone (" + (s.server.blocked || 0) + ")";
   if (document.activeElement !== $("words") && !$("words").dataset.dirty) $("words").value = (s.server.words || []).join(", ");
+  $("behind").checked = !!s.video_behind;
   $("setup").classList.toggle("hide", !s.local);
   if (s.local && !filled) {
     filled = true;
@@ -177,6 +184,7 @@ $("openBtn").onclick = () => send("/show", { open: !state?.server.open });
 $("hideBtn").onclick = () => send("/screen", { hidden: !state?.screen.hidden });
 document.querySelectorAll("[data-server]").forEach(c => c.onchange = () => send("/show", { [c.dataset.server]: c.checked }));
 document.querySelectorAll("[data-screen]").forEach(c => c.onchange = () => send("/screen", { [c.dataset.screen]: c.checked }));
+$("behind").onchange = () => send("/video", { behind: $("behind").checked });
 $("testBtn").onclick = () => send("/test", {}, "Test sent to the screen");
 // two taps (a confirm() box doesn't appear inside the Android app)
 $("clearBtn").onclick = () => {
