@@ -196,14 +196,14 @@ function voteLine(v) {
 // Turns a setlist item into an audience vote: what's asked, the choices and how long it stays open.
 function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
   const [question, setQuestion] = useState(item.vote?.question || "What should we play next?");
-  // a folder ("pick a cover") starts out with its own songs as the choices
-  const [options, setOptions] = useState(item.vote?.options?.length ? item.vote.options
-    : item.children?.length > 1 ? item.children.slice(0, 10).map(c => c.name.slice(0, 55)) : ["", ""]);
+  // a folder ("pick a cover") offers the songs inside it, so there's nothing to type
+  const folderSongs = [...new Set((item.children || []).map(c => c.name))].slice(0, 10);
+  const isFolder = folderSongs.length > 1;
+  const [options, setOptions] = useState(item.vote?.options?.length ? item.vote.options : ["", ""]);
   const [when, setWhen] = useState(item.vote?.when || "before");
   const [after, setAfter] = useState(item.vote?.after || 10);
-  const [secs, setSecs] = useState(item.vote?.secs || 60);
   const [note, setNote] = useState("");
-  const vote = { question: question.trim(), options: options.map(o => o.trim()).filter(Boolean), secs, when, after };
+  const vote = { question: question.trim(), options: isFolder ? folderSongs : options.map(o => o.trim()).filter(Boolean), when, after };
   const usable = new Set(vote.options.map(o => o.toLowerCase())).size >= 2;
   const setOption = (i, text) => setOptions(list => list.map((o, k) => (k === i ? text : o)));
   function addSong(name) {
@@ -218,7 +218,7 @@ function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
     setNote("Posting…");
     try {
       const r = await fetch(`${API}/audience/vote`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ item_id: item.id, ...vote }) });
+        body: JSON.stringify({ item_id: item.id, folder: isFolder, ...vote }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { setNote(typeof d.detail === "string" ? d.detail : "Couldn't post the vote"); return; }
       onSave(vote);
@@ -240,28 +240,27 @@ function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
             {[5, 10, 15, 20, 30, 45, 60].map(n => <option key={n} value={n}>{n} seconds in</option>)}
           </select>
         )}
-        {when !== "start" && <p className="vote-hint">It closes 10 seconds before that song ends.</p>}
+        <p className="vote-hint">{isFolder ? "Voting stays open until one of these songs starts." : "Voting stays open until the next song starts."}</p>
         <label className="modal-label">QUESTION</label>
         <input className="modal-input" value={question} maxLength={300} onChange={e => setQuestion(e.target.value)} />
-        <label className="modal-label">CHOICES</label>
-        {options.map((o, i) => (
-          <div className="vote-opt" key={i}>
-            <input className="modal-input" value={o} maxLength={55} placeholder={`Choice ${i + 1}`} onChange={e => setOption(i, e.target.value)} />
-            {options.length > 2 && <button className="sl-btn remove" onClick={() => setOptions(list => list.filter((_, k) => k !== i))} title="Remove choice">✕</button>}
+        <label className="modal-label">CHOICES{isFolder ? " · THE SONGS IN THIS FOLDER" : ""}</label>
+        {isFolder ? (
+          <ul className="vote-songs">{folderSongs.map(n => <li key={n}>{n}</li>)}</ul>
+        ) : (<>
+          {options.map((o, i) => (
+            <div className="vote-opt" key={i}>
+              <input className="modal-input" value={o} maxLength={55} placeholder={`Choice ${i + 1}`} onChange={e => setOption(i, e.target.value)} />
+              {options.length > 2 && <button className="sl-btn remove" onClick={() => setOptions(list => list.filter((_, k) => k !== i))} title="Remove choice">✕</button>}
+            </div>
+          ))}
+          <div className="vote-add">
+            <select className="modal-input" value="" onChange={e => addSong(e.target.value)}>
+              <option value="">+ Add a song…</option>
+              {songNames.map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+            {options.length < 10 && <button className="modal-cancel" onClick={() => setOptions(list => [...list, ""])}>+ Choice</button>}
           </div>
-        ))}
-        <div className="vote-add">
-          <select className="modal-input" value="" onChange={e => addSong(e.target.value)}>
-            <option value="">+ Add a song…</option>
-            {songNames.map(n => <option key={n} value={n}>{n}</option>)}
-          </select>
-          {options.length < 10 && <button className="modal-cancel" onClick={() => setOptions(list => [...list, ""])}>+ Choice</button>}
-        </div>
-        <label className="modal-label">{when !== "start" ? "IF THE SONG BEFORE LOOPS, OR FOR SEND NOW" : "VOTING STAYS OPEN"}</label>
-        <select className="modal-input" value={secs} onChange={e => setSecs(Number(e.target.value))}>
-          <option value={30}>30 seconds</option><option value={60}>1 minute</option><option value={120}>2 minutes</option>
-          <option value={180}>3 minutes</option><option value={300}>5 minutes</option>
-        </select>
+        </>)}
         {note && <p className="vote-hint">{note}</p>}
         <div className="confirm-actions vote-actions">
           {item.vote && <button className="modal-cancel" onClick={onRemove}>Not a vote</button>}

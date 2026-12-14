@@ -30,21 +30,30 @@
   .spot img { height: 6vmin; width: auto; vertical-align: -1.2vmin; }
   .spot.gone { opacity: 0; }
   @keyframes spot-in { from { opacity: 0; transform: translateX(-50%) scale(.4); } }
-  .vote { position: absolute; top: 5vmin; left: 50%; transform: translateX(-50%); box-sizing: border-box; width: 82vmin;
-          padding: 2.2vmin 2.6vmin 2.6vmin; border-radius: 3vmin; background: rgba(10, 8, 14, .9); border: .7vmin solid #ec4899;
-          box-shadow: 0 1.4vmin 4vmin rgba(0, 0, 0, .6); animation: spot-in .6s cubic-bezier(.2, 1.5, .4, 1) both; }
-  .vote .head { display: flex; justify-content: space-between; align-items: center; gap: 2vmin; }
-  .vote .head b:first-child { color: #ff77c0; font-size: 3.9vmin; line-height: 1.15; }
-  .vote .head b:last-child { color: #fff; font-size: 4vmin; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .vote.open .head b:first-child { animation: call 1.2s ease-in-out infinite; }
+  /* a running vote: a results bar across the top, and "vote now" filling the middle when it opens */
+  .bar { position: absolute; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: 1vmin;
+          box-sizing: border-box; padding: 1.2vmin 2vmin; background: rgba(10, 8, 14, .9); border-bottom: .6vmin solid #ec4899; }
+  .bar .title { display: flex; align-items: center; font-size: 3.2vmin; font-weight: 800; color: #ff77c0; padding-right: 1vmin; }
+  .bar.open .title { animation: call 1.2s ease-in-out infinite; }
   @keyframes call { 50% { color: #facc15; } }
-  .vote .q { font-size: 4.2vmin; font-weight: 700; line-height: 1.2; margin: .6vmin 0 .4vmin; overflow-wrap: anywhere; }
-  .vote .opt { position: relative; margin-top: 1vmin; padding: .7vmin 1.8vmin; border-radius: 1.2vmin; overflow: hidden;
-          background: rgba(255, 255, 255, .12); display: flex; justify-content: space-between; gap: 2vmin; font-size: 3.2vmin; }
-  .vote .opt i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(236, 72, 153, .6); transition: width .4s; }
-  .vote .opt span { position: relative; overflow-wrap: anywhere; }
-  .vote .opt.win { box-shadow: inset 0 0 0 .5vmin #facc15; }
-  .vote .opt.win i { background: rgba(250, 204, 21, .45); }
+  .opt { position: relative; overflow: hidden; display: flex; justify-content: space-between; align-items: center; gap: 2vmin;
+          border-radius: 1.2vmin; background: rgba(255, 255, 255, .12); }
+  .opt i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(236, 72, 153, .6); transition: width .4s; }
+  .opt span { position: relative; overflow-wrap: anywhere; font-weight: 700; }
+  .opt.win { box-shadow: inset 0 0 0 .5vmin #facc15; }
+  .opt.win i { background: rgba(250, 204, 21, .45); }
+  .bar .opt { flex: 1 1 26vmin; padding: .8vmin 1.8vmin; font-size: 3.4vmin; }
+  .flash { position: absolute; top: 55%; left: 50%; box-sizing: border-box; width: max-content; min-width: 90vmin; max-width: 150vmin;
+          padding: 3vmin 5vmin 4vmin; border-radius: 4vmin; background: rgba(10, 8, 14, .94); border: 1vmin solid #ec4899; text-align: center;
+          box-shadow: 0 0 8vmin rgba(236, 72, 153, .7); transform: translate(-50%, -50%);
+          animation: spot-mid .5s cubic-bezier(.2, 1.5, .4, 1) both, throb .9s ease-in-out .5s infinite; }
+  .flash h1 { margin: 0; font-size: 11vmin; line-height: 1.05; color: #fff; }
+  .flash h2 { margin: .5vmin 0 2.5vmin; font-size: 6.5vmin; line-height: 1.1; color: #facc15; }
+  .flash .opt { justify-content: center; margin-top: 1.4vmin; padding: 1.4vmin 3vmin; font-size: 5.5vmin;
+          background: rgba(236, 72, 153, .35); }
+  @keyframes throb { 50% { border-color: #facc15; box-shadow: 0 0 11vmin rgba(250, 204, 21, .75); } }
+  body.voting #qr.tl, body.voting #qr.tr, body.voting .shot { top: calc(var(--bar) + 2vmin); }
+  body.voting[data-qr="tr"] .shot { top: calc(var(--bar) + 31vmin); }
   .float { position: absolute; bottom: -8vmin; font-size: 7vmin; line-height: 1; will-change: transform, opacity;
            animation: rise var(--t) linear forwards; filter: drop-shadow(0 0 1vmin rgba(0, 0, 0, .5)); }
   @keyframes rise {
@@ -78,6 +87,7 @@
   <div id="photos"></div>
   <div id="spot"></div>
   <div id="vote"></div>
+  <div id="flash"></div>
   <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
 <script>
 const CHAT_MAX = 6, EMOJI_MAX = 90;
@@ -118,7 +128,8 @@ function addSpot(ev) {
   spotTimer = setTimeout(() => { card.classList.add("gone"); setTimeout(() => card.remove(), 600); }, (ev.secs || 10) * 1000);
 }
 function dimChat() {
-  $("chat").classList.toggle("dim", !$("spot").classList.contains("hide") && !!$("spot").querySelector(".spot:not(.gone)"));
+  const spot = !$("spot").classList.contains("hide") && !!$("spot").querySelector(".spot:not(.gone)");
+  $("chat").classList.toggle("dim", spot || !!$("flash").firstChild);
 }
 function addEmoji(ev) {
   for (let i = 0; i < Math.min(ev.n || 1, 10); i++) {
@@ -182,37 +193,48 @@ function handle(ev) {
     if (!showing) nextPhoto();
   }
 }
-// the running vote is redrawn from each answer of the companion, so a reloaded page simply picks it up again
+// The running vote is redrawn from each answer of the companion, so a reloaded page simply picks it up again.
+const FLASH_SECS = 8;
+function choice(text) { const row = el("div", "opt"); row.append(el("i"), el("span", "", text), el("span")); return row; }
 function showVote(v) {
-  if (!v) { $("vote").replaceChildren(); return; }
-  const key = JSON.stringify([v.question, v.options.map(o => o.text)]);
-  let card = $("vote").firstChild;
-  if (!card || card.dataset.key !== key) {
-    card = el("div", "vote"); card.dataset.key = key;
-    const head = el("div", "head"); head.append(el("b"), el("b"));
-    card.append(head, el("div", "q", v.question));
-    for (const o of v.options) { const row = el("div", "opt"); row.append(el("i"), el("span", "", o.text), el("span")); card.append(row); }
-    $("vote").replaceChildren(card);
+  let bar = $("vote").firstChild;
+  if (!v) {
+    $("vote").replaceChildren(); $("flash").replaceChildren();
+    document.body.classList.remove("voting");
+    return;
   }
-  const [title, clock] = card.querySelectorAll(".head b");
-  title.textContent = v.final ? "THE VOTE IS IN" : "VOTE FOR THE NEXT SONG NOW! CHECK DISCORD";
-  card.classList.toggle("open", !v.ended);
-  clock.textContent = v.final ? v.total + (v.total === 1 ? " vote" : " votes")
-    : v.ended ? "Counting…" : Math.floor(v.left / 60) + ":" + String(v.left % 60).padStart(2, "0");
-  card.querySelectorAll(".opt").forEach((row, i) => {
+  if (!bar || bar.dataset.id !== v.id) {
+    bar = el("div", "bar"); bar.dataset.id = v.id;
+    bar.append(el("div", "title"), ...v.options.map(o => choice(o.text)));
+    $("vote").replaceChildren(bar);
+  }
+  bar.firstChild.textContent = v.final ? "THE VOTE IS IN" : v.ended ? "COUNTING…" : "VOTE NOW · CHECK YOUR PHONE";
+  bar.classList.toggle("open", !v.ended);
+  bar.querySelectorAll(".opt").forEach((row, i) => {
     const votes = v.options[i].votes;
     row.firstChild.style.width = (v.total ? 100 * votes / v.total : 0) + "%";
     row.lastChild.textContent = votes;
     row.classList.toggle("win", v.winners.includes(i));
   });
+  document.body.classList.add("voting");
+  document.body.style.setProperty("--bar", bar.offsetHeight + "px");
+  // "vote now", once, as the vote opens
+  if (!v.ended && v.age < FLASH_SECS) {
+    if (!$("flash").firstChild) {
+      const card = el("div", "flash");
+      card.append(el("h1", "", "VOTE NOW!"), el("h2", "", "CHECK YOUR PHONE"),
+                  ...v.options.map(o => { const row = el("div", "opt"); row.append(el("span", "", o.text)); return row; }));
+      $("flash").replaceChildren(card);
+    }
+  } else $("flash").replaceChildren();
 }
 function apply(data) {
   screen = data.screen;
   $("chat").classList.toggle("hide", screen.hidden || !screen.chat);
   $("emojis").classList.toggle("hide", screen.hidden || !screen.emojis);
   $("photos").classList.toggle("hide", screen.hidden || !screen.photos);
-  $("spot").classList.toggle("hide", screen.hidden || !screen.chat || !!data.vote);
   showVote(data.vote);
+  $("spot").classList.toggle("hide", screen.hidden || !screen.chat || !!$("flash").firstChild);
   const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr && !!data.join_url;
   $("qr").className = corner + (showQr ? "" : " hide");
   document.body.dataset.qr = showQr ? corner : "";

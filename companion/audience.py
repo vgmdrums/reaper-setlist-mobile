@@ -237,7 +237,7 @@ class Audience:
     def highlight_if_due(self):
         screen = self.cfg["screen"]
         every = screen["highlight_every"]
-        if (every and screen["chat"] and not screen["hidden"] and self.is_open() and not self.votes.on_screen()
+        if (every and screen["chat"] and not screen["hidden"] and self.is_open() and not self.votes.announcing()
                 and time.time() - self.highlight_from >= every):
             self.highlight()
 
@@ -560,7 +560,7 @@ def song_started(setlists_path: str, item_id: str, child_index: Optional[int], s
             return
         with open(setlists_path, "r", encoding="utf-8") as f:
             what = votes.cue(json.load(f), item_id, child_index)
-        hub.votes.song_started(item_id, what, start, end)
+        hub.votes.song_started(item_id, child_index, what, start, end)
     except Exception as e:                               # a vote must never get in the way of playing
         print(f"audience vote error: {e}")
 
@@ -607,7 +607,7 @@ class VoteStart(BaseModel):
     item_id: str = ""
     question: str = ""
     options: List[str]
-    secs: int = 60
+    folder: bool = False
     when: str = "before"
     after: int = 10
 

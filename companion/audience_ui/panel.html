@@ -229,7 +229,7 @@ function renderVote(v, error) {
     name.textContent = o.text; n.textContent = o.votes; row.append(name, n);
     return row;
   }));
-  $("voteState").textContent = v.final ? "Final result" : v.ended ? "Counting…" : v.left + " seconds left";
+  $("voteState").textContent = v.final ? "Final result" : v.ended ? "Counting…" : "Open until the next song starts";
   $("voteEnd").classList.toggle("hide", v.ended);
 }
 function render(s) {

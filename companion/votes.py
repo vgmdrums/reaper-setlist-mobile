@@ -2,9 +2,8 @@
 Audience votes. A setlist item marked as a vote posts a Discord poll to the audience channel, and the running count
 is shown over the video. The voting itself happens in Discord.
 
-By default the poll opens halfway through the song before the marked one (or a chosen number of seconds into it) and
-closes shortly before that song ends, so the result is in when it's needed. It can instead open when the marked song
-itself starts.
+The poll opens during the song before the marked one (a few seconds in, or halfway) or when the marked song itself
+starts, and stays open until the next song starts. A marked folder ("pick a cover") offers the songs inside it.
 """
 import threading, time
 
@@ -13,8 +12,7 @@ DEFAULT_QUESTION = "What should we play next?"
 MAX_CHOICES, MAX_CHOICE_LEN, MAX_QUESTION_LEN = 10, 55, 300      # Discord's limits for a poll
 RESULT_SECS = 20            # how long the result stays on screen
 FINAL_WAIT_SECS = 10        # longest wait for Discord to finish counting after a vote is closed
-CLOSE_EARLY_SECS = 10       # a vote opened during the song before closes this long before that song ends
-MIN_AUTO_SECS = 20          # ...but never stays open for less than this
+ANNOUNCE_SECS = 8           # how long "vote now" fills the screen when a vote opens
 
 
 def clean(vote) -> "dict | None":
@@ -35,7 +33,7 @@ def clean(vote) -> "dict | None":
             return default
     when = vote.get("when")
     return {"question": str(vote.get("question") or "").strip()[:MAX_QUESTION_LEN] or DEFAULT_QUESTION,
-            "options": choices[:MAX_CHOICES], "secs": min(600, max(30, number("secs", 60))),
+            "options": choices[:MAX_CHOICES], "folder": bool(vote.get("folder")),
             # "before": halfway through the song before; "early": `after` seconds into it; "start": as it starts
             "when": when if when in ("start", "early") else "before",
             "after": min(300, max(1, number("after", 10)))}
@@ -53,6 +51,17 @@ def play_order(items) -> list:
     return out
 
 
+def vote_of(item: dict) -> "dict | None":
+    """The item's vote. A folder's choices are the songs inside it, whatever was typed before."""
+    vote = item.get("vote")
+    if not isinstance(vote, dict):
+        return None
+    names = [k.get("name") for k in item.get("children") or [] if k.get("name")]
+    if len(set(names)) >= 2:
+        return clean({**vote, "options": names, "folder": True})
+    return clean({**vote, "folder": False})
+
+
 def cue(setlists, item_id: str, child_index) -> dict:
     """What starting this song means for votes: "here" is its own (item id, vote), "next" that of the song after
     it when voting for that one should open during this one, "first" whether nothing comes before it."""
@@ -64,12 +73,12 @@ def cue(setlists, item_id: str, child_index) -> dict:
         item = order[at]
         kids = item.get("children") or []
         picked = [kids[child_index]] if child_index is not None and 0 <= child_index < len(kids) else []
-        here = next(((it.get("id"), clean(it.get("vote"))) for it in picked + [item] if clean(it.get("vote"))), None)
+        here = next(((it.get("id"), vote_of(it)) for it in picked + [item] if vote_of(it)), None)
         after = order[at + 1] if at + 1 < len(order) else None
-        upcoming = clean(after.get("vote")) if after else None
-        return {"here": here, "first": at == 0, "loop": bool(item.get("infiniteLoop")),
+        upcoming = vote_of(after) if after else None
+        return {"here": here, "first": at == 0,
                 "next": (after.get("id"), upcoming) if upcoming and upcoming["when"] != "start" else None}
-    return {"here": None, "first": False, "loop": False, "next": None}
+    return {"here": None, "first": False, "next": None}
 
 
 class Votes:
@@ -78,11 +87,12 @@ class Votes:
         self.lock = threading.RLock()            # one vote is opened, counted or closed at a time
         self.current = None
         self.done = set()                        # items that have had their vote during this show
-        self.armed = None                        # the next song's vote, waiting for the halfway point
+        self.armed = None                        # the next song's vote, waiting for its moment
+        self.playing = None                      # (item id, child) of the song the app last started
         self.error = ""
 
     def clear(self):
-        self.current, self.armed, self.error = None, None, ""
+        self.current, self.armed, self.playing, self.error = None, None, None, ""
         self.done.clear()
 
     def new_show(self):
@@ -96,16 +106,25 @@ class Votes:
         self.done.add(item_id)
         threading.Thread(target=self.start, args=(item_id, vote), daemon=True).start()
 
-    def song_started(self, item_id: str, what: dict, start: float, end: float):
+    @staticmethod
+    def moves_on(v: dict, key: tuple) -> bool:
+        """Is this song "the next one", so that the vote is over?"""
+        item, child = key
+        if v["folder"] and item == v["item"]:
+            return child >= 0             # one of the folder's songs was picked; its own loop doesn't count
+        return item != (v["during"] or (None,))[0]
+
+    def song_started(self, item_id: str, child_index, what: dict, start: float, end: float):
         """The app pressed play on a setlist song; `what` is cue()'s answer for it."""
-        here, v = what["here"], self.current
-        # the song that was being voted on has arrived: that vote is over
-        if v and not v["closed"] and v["when"] != "start" and v["item"] in (item_id, here and here[0]):
-            threading.Thread(target=self.end, daemon=True).start()
+        key = (item_id, -1 if child_index is None else child_index)
+        self.playing = key
+        v, here = self.current, what["here"]
+        if v and not v["closed"] and self.moves_on(v, key):
+            threading.Thread(target=self.end, args=(v,), daemon=True).start()
         if here and (here[1]["when"] == "start" or what["first"]):        # nothing before it to vote during
             self.post(*here)
         nxt = what["next"]
-        self.armed = {"item": nxt[0], "vote": nxt[1], "start": start, "end": end, "loop": what["loop"]} if nxt else None
+        self.armed = {"item": nxt[0], "vote": nxt[1], "start": start, "end": end} if nxt else None
 
     def watch(self, playing: bool, position: float):
         """Opens the armed vote once the song before it has played long enough."""
@@ -118,10 +137,7 @@ class Votes:
         if not playing or not opens <= position < a["end"]:
             return
         self.armed = None
-        secs = a["vote"]["secs"]          # a looping song has no end to count back from: use the chosen time
-        if not a["loop"]:
-            secs = max(MIN_AUTO_SECS, int(a["end"] - position - CLOSE_EARLY_SECS))
-        self.post(a["item"], {**a["vote"], "secs": secs})
+        self.post(a["item"], a["vote"])
 
     def start(self, item_id: str, vote: dict) -> bool:
         with self.lock:
@@ -147,17 +163,17 @@ class Votes:
             self.error = ""
             self.done.add(item_id)
             self.current = {"channel": cfg["channel_id"], "message": message["id"], "question": vote["question"],
-                            "item": item_id, "when": vote["when"],
+                            "item": item_id, "folder": vote["folder"], "during": self.playing, "started": time.time(),
                             "options": [{"id": i, "text": t, "votes": 0} for i, t in zip(ids, vote["options"])],
-                            "ends": time.time() + vote["secs"], "closed": 0.0, "expired": False, "final": False}
+                            "closed": 0.0, "expired": False, "final": False}
         self.hub.wake.set()
         return True
 
-    def end(self):
-        """Closes the running vote (time's up, "End vote now", or another one is starting)."""
+    def end(self, only=None):
+        """Closes the running vote (the next song, "End vote now", or another vote starting)."""
         with self.lock:
             v = self.current
-            if not v or v["final"]:
+            if not v or v["final"] or (only is not None and v is not only):
                 return
             if not v["closed"]:
                 v["closed"] = time.time()
@@ -169,12 +185,12 @@ class Votes:
                     self.error = f"Couldn't close the poll in Discord yet: {e}"
 
     def tick(self):
-        """Called by the channel reader: brings the count up to date and closes the vote when its time is up."""
+        """Called by the channel reader: brings the count up to date (and closes the vote with the show)."""
         with self.lock:
             v = self.current
             if not v or v["final"]:
                 return
-            if v["closed"] or time.time() >= v["ends"] or not self.hub.is_open():
+            if v["closed"] or not self.hub.is_open():
                 self.end()
             finalized = False
             try:
@@ -184,6 +200,8 @@ class Votes:
                 for o in v["options"]:
                     o["votes"] = counts.get(o["id"], 0 if results else o["votes"])
                 finalized = bool(results.get("is_finalized"))
+                if finalized and not v["closed"]:            # Discord closed it itself (an hour is its limit)
+                    v["closed"], v["expired"] = time.time(), True
             except Exception as e:
                 if getattr(e, "status", 0) == 404:           # the poll was deleted in Discord
                     self.current = None
@@ -200,11 +218,14 @@ class Votes:
         if not v:
             return None
         best = max(o["votes"] for o in v["options"])
-        return {"question": v["question"], "options": [{"text": o["text"], "votes": o["votes"]} for o in v["options"]],
+        return {"id": v["message"], "age": time.time() - v["started"], "question": v["question"], "options": [{"text": o["text"], "votes": o["votes"]} for o in v["options"]],
                 "total": sum(o["votes"] for o in v["options"]),
-                "left": 0 if v["closed"] else max(0, int(v["ends"] - time.time() + .99)),
                 "ended": bool(v["closed"]), "final": v["final"],
                 "winners": [i for i, o in enumerate(v["options"]) if v["final"] and best and o["votes"] == best]}
+
+    def announcing(self) -> bool:
+        v = self.current
+        return bool(v and not v["closed"] and time.time() - v["started"] < ANNOUNCE_SECS)
 
     def on_screen(self) -> "dict | None":
         v = self.current

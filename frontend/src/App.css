@@ -2254,4 +2254,5 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .vote-opt .sl-btn { flex-shrink: 0; }
 .vote-add select { flex: 1; min-width: 0; }
 .vote-actions { flex-wrap: wrap; margin-top: 8px; }
+.vote-songs { margin: 0; padding-left: 20px; font-family: var(--ui); font-size: 16px; color: var(--text); }
 .vote-actions button:disabled { opacity: .4; }
