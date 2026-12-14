@@ -2,8 +2,9 @@
 Audience votes. A setlist item marked as a vote posts a Discord poll to the audience channel, and the running count
 is shown over the video. The voting itself happens in Discord.
 
-The poll opens during the song before the marked one (a few seconds in, or halfway) or when the marked song itself
-starts, and stays open until the next song starts. A marked folder ("pick a cover") offers the songs inside it.
+The poll opens during the song before the marked one (a few seconds in, or halfway) and closes as the marked song
+starts. It can instead open when the marked song starts, and then closes at the next one. A marked folder ("pick a
+cover") offers the songs inside it.
 """
 import threading, time
 
@@ -110,8 +111,8 @@ class Votes:
     def moves_on(v: dict, key: tuple) -> bool:
         """Is this song "the next one", so that the vote is over?"""
         item, child = key
-        if v["folder"] and item == v["item"]:
-            return child >= 0             # one of the folder's songs was picked; its own loop doesn't count
+        if item == v["item"]:             # the marked song itself
+            return v["when"] != "start" or (v["folder"] and child >= 0)
         return item != (v["during"] or (None,))[0]
 
     def song_started(self, item_id: str, child_index, what: dict, start: float, end: float):
@@ -122,7 +123,7 @@ class Votes:
         if v and not v["closed"] and self.moves_on(v, key):
             threading.Thread(target=self.end, args=(v,), daemon=True).start()
         if here and (here[1]["when"] == "start" or what["first"]):        # nothing before it to vote during
-            self.post(*here)
+            self.post(here[0], {**here[1], "when": "start"})
         nxt = what["next"]
         self.armed = {"item": nxt[0], "vote": nxt[1], "start": start, "end": end} if nxt else None
 
@@ -163,7 +164,9 @@ class Votes:
             self.error = ""
             self.done.add(item_id)
             self.current = {"channel": cfg["channel_id"], "message": message["id"], "question": vote["question"],
-                            "item": item_id, "folder": vote["folder"], "during": self.playing, "started": time.time(),
+                            "item": item_id, "folder": vote["folder"],
+                            # posted during its own song (Send now): that song can't be what ends it
+                            "when": "start" if (self.playing or ("",))[0] == item_id else vote["when"], "during": self.playing, "started": time.time(),
                             "options": [{"id": i, "text": t, "votes": 0} for i, t in zip(ids, vote["options"])],
                             "closed": 0.0, "expired": False, "final": False}
         self.hub.wake.set()
