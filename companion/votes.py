@@ -2,8 +2,9 @@
 Audience votes. A setlist item marked as a vote posts a Discord poll to the audience channel, and the running count
 is shown over the video. The voting itself happens in Discord.
 
-By default the poll opens halfway through the song before the marked one and closes shortly before that song ends,
-so the result is in when it's needed. It can instead open when the marked song itself starts.
+By default the poll opens halfway through the song before the marked one (or a chosen number of seconds into it) and
+closes shortly before that song ends, so the result is in when it's needed. It can instead open when the marked song
+itself starts.
 """
 import threading, time
 
@@ -27,13 +28,17 @@ def clean(vote) -> "dict | None":
             choices.append(c)
     if len(choices) < 2:
         return None
-    try:
-        secs = int(vote.get("secs") or 60)
-    except (TypeError, ValueError):
-        secs = 60
+    def number(key, default):
+        try:
+            return int(vote.get(key) or default)
+        except (TypeError, ValueError):
+            return default
+    when = vote.get("when")
     return {"question": str(vote.get("question") or "").strip()[:MAX_QUESTION_LEN] or DEFAULT_QUESTION,
-            "options": choices[:MAX_CHOICES], "secs": min(600, max(30, secs)),
-            "when": "start" if vote.get("when") == "start" else "before"}
+            "options": choices[:MAX_CHOICES], "secs": min(600, max(30, number("secs", 60))),
+            # "before": halfway through the song before; "early": `after` seconds into it; "start": as it starts
+            "when": when if when in ("start", "early") else "before",
+            "after": min(300, max(1, number("after", 10)))}
 
 
 def play_order(items) -> list:
@@ -63,7 +68,7 @@ def cue(setlists, item_id: str, child_index) -> dict:
         after = order[at + 1] if at + 1 < len(order) else None
         upcoming = clean(after.get("vote")) if after else None
         return {"here": here, "first": at == 0, "loop": bool(item.get("infiniteLoop")),
-                "next": (after.get("id"), upcoming) if upcoming and upcoming["when"] == "before" else None}
+                "next": (after.get("id"), upcoming) if upcoming and upcoming["when"] != "start" else None}
     return {"here": None, "first": False, "loop": False, "next": None}
 
 
@@ -95,7 +100,7 @@ class Votes:
         """The app pressed play on a setlist song; `what` is cue()'s answer for it."""
         here, v = what["here"], self.current
         # the song that was being voted on has arrived: that vote is over
-        if v and not v["closed"] and v["when"] == "before" and v["item"] in (item_id, here and here[0]):
+        if v and not v["closed"] and v["when"] != "start" and v["item"] in (item_id, here and here[0]):
             threading.Thread(target=self.end, daemon=True).start()
         if here and (here[1]["when"] == "start" or what["first"]):        # nothing before it to vote during
             self.post(*here)
@@ -103,9 +108,14 @@ class Votes:
         self.armed = {"item": nxt[0], "vote": nxt[1], "start": start, "end": end, "loop": what["loop"]} if nxt else None
 
     def watch(self, playing: bool, position: float):
-        """Opens the armed vote once the song before it is halfway through."""
+        """Opens the armed vote once the song before it has played long enough."""
         a = self.armed
-        if not a or not playing or not a["start"] + (a["end"] - a["start"]) / 2 <= position < a["end"]:
+        if not a:
+            return
+        opens = a["start"] + (a["end"] - a["start"]) / 2                 # halfway...
+        if a["vote"]["when"] == "early":
+            opens = min(opens, a["start"] + a["vote"]["after"])          # ...or sooner, never later
+        if not playing or not opens <= position < a["end"]:
             return
         self.armed = None
         secs = a["vote"]["secs"]          # a looping song has no end to count back from: use the chosen time

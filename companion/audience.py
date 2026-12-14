@@ -609,6 +609,7 @@ class VoteStart(BaseModel):
     options: List[str]
     secs: int = 60
     when: str = "before"
+    after: int = 10
 
 
 class VideoChange(BaseModel):

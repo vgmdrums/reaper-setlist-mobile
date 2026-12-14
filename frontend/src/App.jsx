@@ -200,9 +200,10 @@ function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
   const [options, setOptions] = useState(item.vote?.options?.length ? item.vote.options
     : item.children?.length > 1 ? item.children.slice(0, 10).map(c => c.name.slice(0, 55)) : ["", ""]);
   const [when, setWhen] = useState(item.vote?.when || "before");
+  const [after, setAfter] = useState(item.vote?.after || 10);
   const [secs, setSecs] = useState(item.vote?.secs || 60);
   const [note, setNote] = useState("");
-  const vote = { question: question.trim(), options: options.map(o => o.trim()).filter(Boolean), secs, when };
+  const vote = { question: question.trim(), options: options.map(o => o.trim()).filter(Boolean), secs, when, after };
   const usable = new Set(vote.options.map(o => o.toLowerCase())).size >= 2;
   const setOption = (i, text) => setOptions(list => list.map((o, k) => (k === i ? text : o)));
   function addSong(name) {
@@ -230,10 +231,16 @@ function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
         <p className="vote-hint">Posted in the Discord chat while the show is open.</p>
         <label className="modal-label">VOTING STARTS</label>
         <select className="modal-input" value={when} onChange={e => setWhen(e.target.value)}>
+          <option value="early">A few seconds into the song before</option>
           <option value="before">Halfway through the song before</option>
           <option value="start">When this song starts</option>
         </select>
-        {when === "before" && <p className="vote-hint">It closes 10 seconds before that song ends.</p>}
+        {when === "early" && (
+          <select className="modal-input" value={after} onChange={e => setAfter(Number(e.target.value))} aria-label="Seconds into the song before">
+            {[5, 10, 15, 20, 30, 45, 60].map(n => <option key={n} value={n}>{n} seconds in</option>)}
+          </select>
+        )}
+        {when !== "start" && <p className="vote-hint">It closes 10 seconds before that song ends.</p>}
         <label className="modal-label">QUESTION</label>
         <input className="modal-input" value={question} maxLength={300} onChange={e => setQuestion(e.target.value)} />
         <label className="modal-label">CHOICES</label>
@@ -250,7 +257,7 @@ function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
           </select>
           {options.length < 10 && <button className="modal-cancel" onClick={() => setOptions(list => [...list, ""])}>+ Choice</button>}
         </div>
-        <label className="modal-label">{when === "before" ? "IF THE SONG BEFORE LOOPS, OR FOR SEND NOW" : "VOTING STAYS OPEN"}</label>
+        <label className="modal-label">{when !== "start" ? "IF THE SONG BEFORE LOOPS, OR FOR SEND NOW" : "VOTING STAYS OPEN"}</label>
         <select className="modal-input" value={secs} onChange={e => setSecs(Number(e.target.value))}>
           <option value={30}>30 seconds</option><option value={60}>1 minute</option><option value={120}>2 minutes</option>
           <option value={180}>3 minutes</option><option value={300}>5 minutes</option>
