@@ -30,7 +30,7 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -445,30 +445,12 @@ async def play(req: PlayRequest):
     global _last_playback
     if bridge_connected():
         send_command(pos=req.start, action=1007, quantize=req.quantize)
-    results = False          # the results region: every device then asks for the winner as it ends
-    if req.item_id:          # a setlist song marked as an audience vote sends its poll as it starts
-        results = audience.song_started(get_setlists_path(), req.item_id, req.child_index, req.start, req.end,
-                                        _region_name(req.start, req.end))
     msg = {"type": "playback_state", "is_playing": True,
            "region_id": req.region_id, "position": req.start,
-           "item_id": req.item_id, "child_index": req.child_index, "results": results}
+           "item_id": req.item_id, "child_index": req.child_index}
     _last_playback = msg
     await manager.broadcast(msg)
-    return {"status": "playing", "results": results}
-
-def _region_names() -> list:
-    state = read_bridge_state() if bridge_connected() else {}
-    return [r.get("name") for r in state.get("regions", []) if r.get("name")]
-
-def _region_name(start: float, end: float) -> str:
-    """The live name of the region being played ("" if REAPER can't say)."""
-    state = read_bridge_state() if bridge_connected() else {}
-    return next((r.get("name") or "" for r in state.get("regions", [])
-                 if abs(r.get("start", -1) - start) < 0.05 and abs(r.get("end", -1) - end) < 0.05), "")
-
-@api.get("/results-winner", dependencies=[Depends(require_transport_control)])
-async def results_winner(item_id: str):
-    return audience.hub.votes.winner_for(item_id)
+    return {"status": "playing"}
 
 @api.post("/midi-reset", dependencies=[Depends(require_transport_control)])
 async def midi_reset():
@@ -776,15 +758,7 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
         _ws_sessions.pop(session_id, None)   # commands still in flight from this connection are now void
 
 app.include_router(api)
-audience.register(app, _valid_token)
-
-def _transport():
-    """(is REAPER playing, where), for votes that open halfway through a song."""
-    state = read_bridge_state() if bridge_connected() else {}
-    return bool(state.get("is_playing")) and not state.get("is_paused"), float(state.get("position") or 0.0)
-
-audience.hub.transport = _transport      # audience chat / emojis / photos for OBS (audience.py)
-audience.hub.regions = _region_names
+audience.register(app, _valid_token)      # audience chat / emojis / photos for OBS (audience.py)
 
 # ── Static / SPA (no auth — app shell only, no data) ──────────────────────────
 def _bundled(filename):
@@ -858,7 +832,7 @@ async def serve_icon(filename: str):
     raise HTTPException(404, "Icon not found")
 
 API_ROUTES = {"audience", "overlay", "audience-panel", "health", "projects", "regions", "transport", "play", "seek", "stop", "pause",
-              "play-selected", "results-winner", "link-current-project", "current-project-path",
+              "play-selected", "link-current-project", "current-project-path",
               "install-bridge", "tracks", "open-reaper", "setlists", "debug", "ws", "clients",
               "manifest.json", "icons", "sw.js", "midi-devices", "midi-reset", "midi",
               "instructions", "config-status"}

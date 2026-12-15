@@ -185,94 +185,6 @@ function DeviceNameGate() {
 // ─────────────────────────────────────────────────────────────────────────────
 // RegionRow (browser panel)
 // ─────────────────────────────────────────────────────────────────────────────
-// The one line the band sees under NOW PLAYING while the audience votes: who's ahead.
-function voteLine(v) {
-  if (!v) return null;
-  const best = Math.max(...v.options.map(o => o.votes));
-  const ahead = best > 0 ? v.options.filter(o => o.votes === best).map(o => o.text) : [];
-  return { final: v.final, ended: v.ended, leading: ahead.length ? `${ahead.join(" / ")} · ${best}` : "No votes yet" };
-}
-
-// Turns a setlist item into an audience vote: what's asked, the choices and how long it stays open.
-function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
-  const [question, setQuestion] = useState(item.vote?.question && item.vote.question !== "What should we play next?" ? item.vote.question : "VOTE FOR THE NEXT SONG NOW! CHECK DISCORD");
-  // a folder ("pick a cover") offers the songs inside it, so there's nothing to type
-  const folderSongs = [...new Set((item.children || []).map(c => c.name))].slice(0, 10);
-  const isFolder = folderSongs.length > 1;
-  const [options, setOptions] = useState(item.vote?.options?.length ? item.vote.options : ["", ""]);
-  const [when, setWhen] = useState(item.vote?.when || "before");
-  const [after, setAfter] = useState(item.vote?.after || 10);
-  const [note, setNote] = useState("");
-  const vote = { question: question.trim(), options: isFolder ? folderSongs : options.map(o => o.trim()).filter(Boolean), when, after };
-  const usable = new Set(vote.options.map(o => o.toLowerCase())).size >= 2;
-  const setOption = (i, text) => setOptions(list => list.map((o, k) => (k === i ? text : o)));
-  function addSong(name) {
-    if (!name) return;
-    setOptions(list => {
-      const free = list.findIndex(o => !o.trim());
-      if (free >= 0) return list.map((o, k) => (k === free ? name.slice(0, 55) : o));
-      return list.length < 10 ? [...list, name.slice(0, 55)] : list;
-    });
-  }
-  async function sendNow() {
-    setNote("Posting…");
-    try {
-      const r = await fetch(`${API}/audience/vote`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ item_id: item.id, folder: isFolder, ...vote }) });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) { setNote(typeof d.detail === "string" ? d.detail : "Couldn't post the vote"); return; }
-      onSave(vote);
-    } catch (e) { setNote("Can't reach the PC"); }
-  }
-  return (
-    <div className="overlay confirm-overlay" onClick={onClose}>
-      <div className="confirm-dlg vote-dlg" onClick={e => e.stopPropagation()}>
-        <div className="confirm-title">AUDIENCE VOTE · {item.name}</div>
-        <p className="vote-hint">Posted in the Discord chat while the show is open.</p>
-        <label className="modal-label">VOTING STARTS</label>
-        <select className="modal-input" value={when} onChange={e => setWhen(e.target.value)}>
-          <option value="early">A few seconds into the song before</option>
-          <option value="before">Halfway through the song before</option>
-          <option value="start">When this song starts</option>
-        </select>
-        {when === "early" && (
-          <select className="modal-input" value={after} onChange={e => setAfter(Number(e.target.value))} aria-label="Seconds into the song before">
-            {[5, 10, 15, 20, 30, 45, 60].map(n => <option key={n} value={n}>{n} seconds in</option>)}
-          </select>
-        )}
-        <p className="vote-hint">{isFolder ? "Voting stays open until one of these songs starts." : "Voting stays open until the next song starts."}</p>
-        <label className="modal-label">QUESTION</label>
-        <input className="modal-input" value={question} maxLength={300} onChange={e => setQuestion(e.target.value)} />
-        <label className="modal-label">CHOICES{isFolder ? " · THE SONGS IN THIS FOLDER" : ""}</label>
-        {isFolder ? (
-          <ul className="vote-songs">{folderSongs.map(n => <li key={n}>{n}</li>)}</ul>
-        ) : (<>
-          {options.map((o, i) => (
-            <div className="vote-opt" key={i}>
-              <input className="modal-input" value={o} maxLength={55} placeholder={`Choice ${i + 1}`} onChange={e => setOption(i, e.target.value)} />
-              {options.length > 2 && <button className="sl-btn remove" onClick={() => setOptions(list => list.filter((_, k) => k !== i))} title="Remove choice">✕</button>}
-            </div>
-          ))}
-          <div className="vote-add">
-            <select className="modal-input" value="" onChange={e => addSong(e.target.value)}>
-              <option value="">+ Add a song…</option>
-              {songNames.map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
-            {options.length < 10 && <button className="modal-cancel" onClick={() => setOptions(list => [...list, ""])}>+ Choice</button>}
-          </div>
-        </>)}
-        {note && <p className="vote-hint">{note}</p>}
-        <div className="confirm-actions vote-actions">
-          {item.vote && <button className="modal-cancel" onClick={onRemove}>Not a vote</button>}
-          <button className="modal-cancel" disabled={!usable} onClick={sendNow}>Send now</button>
-          <button className="modal-cancel" onClick={onClose}>Cancel</button>
-          <button className="modal-confirm" disabled={!usable} onClick={() => onSave(vote)}>Save</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay }) {
   return (
     <div
@@ -294,7 +206,7 @@ function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Child row (inside a folder item)
 // ─────────────────────────────────────────────────────────────────────────────
-function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying, editMode, onSelect, onRemove, onPlay, position, dragAttrs, dragListeners, onEditVote }) {
+function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying, editMode, onSelect, onRemove, onPlay, position, dragAttrs, dragListeners }) {
   const live = child; // caller passes getLiveItem(child) already
   const dur = live.end - live.start;
   const progress = isCurrent && dur > 0 ? Math.max(0, Math.min(1, (position - live.start) / dur)) : 0;
@@ -308,13 +220,11 @@ function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying
       <div className="sl-color" style={{background: live.color}} />
       <div className="sl-info">
         <span className="sl-name">{live.name}</span>
-        {live.vote && <span className="sl-badge vote-badge">VOTE</span>}
         <span className="sl-dur">{fmt(live.end - live.start)}</span>
       </div>
       <div className="sl-actions">
         {editMode ? (<>
           <button className={"sl-btn" + (isSelected ? " sel-child" : "")} onClick={onSelect} title="Use this for total time">●</button>
-          {onEditVote && <button className={"sl-btn" + (live.vote ? " vote-on" : "")} onClick={() => onEditVote(live)} title="Audience vote">🗳</button>}
           <button className="sl-btn remove" onClick={onRemove} title="Remove">✕</button>
         </>) : (
           <button className="sl-btn play" onClick={onPlay} title="Play">▶</button>
@@ -412,7 +322,7 @@ function SortableLeafItem({ id, disabled, children }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Sortable setlist row
 // ─────────────────────────────────────────────────────────────────────────────
-function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode, onPlay, onPause, onRemove, onFocus, isFocused, position, onToggleLoop, onToggleFolder, onToggleCollapsed, onToggleKeycommand, onEditVote }) {
+function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode, onPlay, onPause, onRemove, onFocus, isFocused, position, onToggleLoop, onToggleFolder, onToggleCollapsed, onToggleKeycommand }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: item.id, disabled: !editMode });
   const ref = useRef(null);
@@ -442,7 +352,7 @@ function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode,
         {item.infiniteLoop && <span className="sl-badge loop-badge">∞</span>}
         {item.isFolder && <span className="sl-badge folder-badge">⊞ {(item.children||[]).length}</span>}
         {item.isFolder && item.keycommand && <span className="sl-badge kc-folder-badge">⌨</span>}
-        {item.vote && <span className="sl-badge vote-badge">VOTE</span>}
+        {item.isFolder && item.keycommand && <span className="sl-badge vote-badge">VOTE</span>}
         <span className="sl-dur">{fmt(item.end - item.start)}</span>
       </div>
       {editMode ? (
@@ -458,8 +368,6 @@ function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode,
                 onClick={e => { e.stopPropagation(); onToggleKeycommand(item.id); }}
                 title="Keycommand folder (1-9 triggers children)">⌨</button>
             )}
-            {onEditVote && <button className={"sl-flag-btn" + (item.vote ? " active" : "")}
-              onClick={e => { e.stopPropagation(); onEditVote(item); }} title="Audience vote">🗳</button>}
           </div>
         </div>
       ) : (
@@ -1753,7 +1661,7 @@ function MobileStageView({
   stageCollapsed, toggleStageCollapsed, getLiveItem,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
   playItem, clickTrackIdx, mainTrackIdx, trackPeaks, canControl,
-  onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, beat, companionVersion, onSheetViewerChange, settings, vote,
+  onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, beat, companionVersion, onSheetViewerChange, settings,
 }) {
   const [viewing, setViewing] = useState(null);   // { song, file } while the chart viewer is open
   // Device settings (sheet music, text size, hotkeys) live in the App: the Settings screen and the bottom
@@ -2015,7 +1923,7 @@ function MobileStageView({
         <span className="mstage-dot" style={{ background: live.color }} />
         <span className="mstage-name">{live.name}</span>
         {item.infiniteLoop && <span className="mstage-flag loop">∞</span>}
-        {item.vote && <span className="mstage-flag vote">VOTE</span>}
+        {item.isFolder && item.keycommand && <span className="mstage-flag vote">VOTE</span>}
         {sheetsFor(live.name).length > 0 && <span className="mstage-flag sheet">SHEET</span>}
         <span className="mstage-dur">{item.infiniteLoop ? "∞" : dur ? fmt(dur) : ""}</span>
         {progress > 0 && <div className="mstage-prog" style={{ width: `${progress * 100}%` }} />}
@@ -2154,13 +2062,6 @@ function MobileStageView({
               ))
               : <span className="mstage-sheet-btn none">(no sheet music)</span>}
           </div>}
-        </div>
-      )}
-
-      {vote && (
-        <div className="mstage-vote">
-          <span className="mstage-up-lbl">{vote.final ? "VOTE RESULT" : vote.ended ? "COUNTING" : "VOTE OPEN"}</span>
-          <span className="mstage-up-name">{vote.leading}</span>
         </div>
       )}
 
@@ -2457,7 +2358,6 @@ export default function App() {
         if (idx >= 0) { setCurrentIndex(idx); setCurrentChildIndex(-1); setFocusedIndex(idx); setFocusedNestedItemId(null); setFocusedSCItemId(null); }
       }
       // Sync playback selection from another client (e.g. mobile)
-      if (m.type === "playback_state") resultsRef.current = m.results ? m.item_id : null;
       if (m.type === "playback_state" && m.item_id) {
         const idx = playbackItemsRef.current.findIndex(i => i.id === m.item_id);
         if (idx >= 0) {
@@ -2951,27 +2851,12 @@ export default function App() {
     }
     setIsPlaying(true);
     setPosition(live.start);
-    resultsRef.current = null;
     try {
-      const r = await fetch(`${API}/play`, {
+      await fetch(`${API}/play`, {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, quantize }),
       });
-      // the vote results region: when it ends, the winning song starts
-      if ((await r.json()).results) resultsRef.current = item.id;
     } catch(e) { console.error(e); }
-  }
-
-  // The results region is over: start the song in this folder that won the audience vote.
-  async function playWinner(item, index) {
-    resultsRef.current = null;
-    let child = -1;
-    try {
-      const r = await fetch(`${API}/results-winner?item_id=${encodeURIComponent(item.id)}`);
-      child = (await r.json()).child_index ?? -1;
-    } catch(e) { console.error(e); }
-    if (!(item.children || [])[child]) child = item.selectedChildIdx ?? 0;
-    playItem(item, index, child, true, false);
   }
 
   async function pausePlayback() {
@@ -3064,7 +2949,6 @@ export default function App() {
 
   // Gate prevents the auto-advance effect from firing more than once per trigger window.
   const autoAdvanceFiredRef = useRef(false);
-  const resultsRef = useRef(null);      // id of the folder playing as the vote results region
   // Requires position to be clearly inside the region before the gate can fire.
   // Prevents a stale WebSocket position (from the previous item) from triggering advance
   // immediately after advancing to a duplicate song (same region, same end time).
@@ -3091,8 +2975,7 @@ export default function App() {
     const live = getLiveItem(activeItem);
     if (!live) return;
     // Infinite loop fires slightly early to seek before Reaper stops at region end
-    const isResults = currentChildIndex === -1 && resultsRef.current === item.id && (item.children || []).length > 0;
-    const triggerOffset = item.infiniteLoop || isResults ? 0.3 : 0.1;
+    const triggerOffset = item.infiniteLoop ? 0.3 : 0.1;
     // Before the trigger window: reset gate and confirm position
     if (position < live.end - triggerOffset) {
       autoAdvanceFiredRef.current = false;
@@ -3105,14 +2988,6 @@ export default function App() {
     // Don't reset for infinite loops — keep gate locked until position is confirmed back near start
     if (position > live.end + 2.0) {
       if (!item.infiniteLoop) autoAdvanceFiredRef.current = false;
-      return;
-    }
-    // The results region plays once (even if set to loop), then the winner
-    if (isResults) {
-      if (!positionConfirmedRef.current || autoAdvanceFiredRef.current) return;
-      autoAdvanceFiredRef.current = true;
-      positionConfirmedRef.current = false;
-      playWinner(item, currentIndex);
       return;
     }
     // In trigger window — infinite loop fires even if Reaper already stopped (race condition fix)
@@ -3871,26 +3746,12 @@ export default function App() {
   // button once it's set up on the PC, lit while the show is open to the audience.
   const [showAudience, setShowAudience] = useState(false);
   const [audience, setAudience] = useState(null);
-  const [voteItem, setVoteItem] = useState(null);   // the setlist item whose vote is being edited
-  useBackClose(!!voteItem, () => setVoteItem(null));
-  const editVote = isAdmin && audience?.configured ? setVoteItem : undefined;
-  function saveVote(vote) {
-    const id = voteItem.id;
-    const set = list => (list || []).map(it => {
-      const next = it.children ? { ...it, children: set(it.children) } : it;
-      if (it.id !== id) return next;
-      const { vote: _old, ...rest } = next;
-      return vote ? { ...rest, vote } : rest;
-    });
-    mutateSetlist(set);
-    setVoteItem(null);
-  }
   useBackClose(showAudience, () => setShowAudience(false));
   useEffect(() => {
     if (!isAdmin) { setAudience(null); return undefined; }
     let stop = false;
     const read = () => fetch(`${API}/audience/status`).then(r => (r.ok ? r.json() : null))
-      .then(d => { if (!stop && d) setAudience({ configured: d.configured, open: !!d.server?.open, waiting: d.waiting || 0, vote: voteLine(d.vote) }); }).catch(() => {});
+      .then(d => { if (!stop && d) setAudience({ configured: d.configured, open: !!d.server?.open, waiting: d.waiting || 0 }); }).catch(() => {});
     read();
     const t = setInterval(read, 5000);
     return () => { stop = true; clearInterval(t); };
@@ -4231,7 +4092,7 @@ export default function App() {
                                         const isPACFolderFoc = child.id === focusedItemId;
                                         return [
                                           <span key={`${child.id}-lbl`} className={`container-pac-name${isPACFolderFoc ? ' focused' : ''}`}>
-                                            {child.name}{child.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}<span className="chip-badge chip-badge-kc">⌨</span>
+                                            {child.name}{child.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}<span className="chip-badge chip-badge-kc">⌨</span><span className="chip-badge vote-badge">VOTE</span>
                                           </span>,
                                           ...(child.children || []).map((leaf, li) => {
                                             const lr = getLiveItem(leaf);
@@ -4274,7 +4135,6 @@ export default function App() {
                                       onToggleFolder={id => toggleItemFlag(id, 'isFolder')}
                                       onToggleCollapsed={toggleFolderCollapsed}
                                       onToggleKeycommand={toggleKeycommand}
-                                      onEditVote={editVote}
                                     />
                                     {child.isFolder && !child.collapsed && (
                                       <div className="folder-children container-folder-children">
@@ -4295,7 +4155,6 @@ export default function App() {
                                                   position={position}
                                                   dragAttrs={dragAttrs}
                                                   dragListeners={dragListeners}
-                                                  onEditVote={editVote}
                                                   onSelect={() => setSelectedChild(playbackIdx, leafIdx)}
                                                   onRemove={() => {
                                                     mutateSetlist(items => items.map(i => i.id === item.id
@@ -4355,7 +4214,6 @@ export default function App() {
                           onToggleFolder={id => toggleItemFlag(id, 'isFolder')}
                           onToggleCollapsed={toggleFolderCollapsed}
                           onToggleKeycommand={toggleKeycommand}
-                          onEditVote={editVote}
                         />
                         {item.isFolder && !item.collapsed && (
                           <div className="folder-children">
@@ -4376,7 +4234,6 @@ export default function App() {
                                       position={position}
                                       dragAttrs={dragAttrs}
                                       dragListeners={dragListeners}
-                                      onEditVote={editVote}
                                       onSelect={() => setSelectedChild(pbIdx, childIdx)}
                                       onRemove={() => removeChildFromFolder(pbIdx, child.id)}
                                       onPlay={() => playItem(item, pbIdx, childIdx)}
@@ -4469,7 +4326,6 @@ export default function App() {
           settings={ds}
           onSheetViewerChange={setSheetFull}
           companionVersion={companionVersion}
-          vote={audience?.vote}
         />
       )}
 
@@ -4569,10 +4425,6 @@ export default function App() {
         <button className="mstage-settings-btn" onClick={() => ds.setShowSettings(true)} title="Settings">⚙</button>
       </div>
       <DeviceSettings ds={ds} canControl={canControl} onAudience={isAdmin ? () => setShowAudience(true) : undefined} />
-      {voteItem && (
-        <VoteEditor item={voteItem} songNames={[...new Set(regions.map(r => r.name))]}
-          onSave={saveVote} onRemove={() => saveVote(null)} onClose={() => setVoteItem(null)} />
-      )}
       {showAudience && isAdmin && (
         <div className="aud-overlay">
           <div className="aud-bar">
