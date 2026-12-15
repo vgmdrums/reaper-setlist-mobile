@@ -57,23 +57,6 @@
   .flash .opt { margin-top: 1.2vmin; min-height: 9vmin; font-size: 5.5vmin; }
   .flash .opt .top { padding: .6vmin 2.4vmin; }
   @keyframes throb { 50% { border-color: #facc15; box-shadow: 0 0 11vmin rgba(250, 204, 21, .75); } }
-  /* the results region: a drumroll of racing bars, then the winner */
-  .reveal { position: absolute; top: 50%; left: 50%; box-sizing: border-box; width: max-content; min-width: 100vmin; max-width: 150vmin;
-            padding: 3vmin 3vmin 3.5vmin; border-radius: 4vmin; background: rgba(10, 8, 14, .94); border: 1vmin solid #ec4899; text-align: center;
-            transform: translate(-50%, -50%); box-shadow: 0 0 8vmin rgba(236, 72, 153, .7); animation: spot-mid .6s cubic-bezier(.2, 1.5, .4, 1) both; }
-  .reveal h1 { margin: 0 0 .8vmin; font-size: 7vmin; line-height: 1.1; }
-  .reveal .opt { margin-top: 1.4vmin; min-height: 9vmin; font-size: 5.5vmin; transition: opacity .6s, transform .6s; }
-  .reveal .opt .top { padding: .6vmin 2.4vmin; }
-  .reveal .champ { display: none; margin-top: 2vmin; font-size: 10vmin; font-weight: 900; line-height: 1.1; color: #facc15; overflow-wrap: anywhere;
-                   text-shadow: 0 0 4vmin rgba(250, 204, 21, .8); }
-  .reveal.done { border-color: #facc15; box-shadow: 0 0 12vmin rgba(250, 204, 21, .8); }
-  .reveal.done h1 { color: #facc15; }
-  .reveal.done .champ { display: block; animation: champ .8s cubic-bezier(.2, 1.8, .4, 1) both; }
-  .reveal.done .opt { opacity: .45; }
-  .reveal.done .opt.win { opacity: 1; transform: scale(1.04); }
-  @keyframes champ { from { opacity: 0; transform: scale(.2); } }
-  .bit { position: absolute; top: -4vmin; width: 1.6vmin; height: 2.6vmin; animation: fall var(--t) linear forwards; }
-  @keyframes fall { to { transform: translate(var(--sway), 110vh) rotate(900deg); } }
   body.voting #qr.tl, body.voting #qr.tr, body.voting .shot { top: calc(var(--bar) + 2vmin); }
   body.voting[data-qr="tr"] .shot { top: calc(var(--bar) + 31vmin); }
   .float { position: absolute; bottom: -8vmin; font-size: 7vmin; line-height: 1; will-change: transform, opacity;
@@ -110,7 +93,6 @@
   <div id="spot"></div>
   <div id="vote"></div>
   <div id="flash"></div>
-  <div id="reveal"></div>
   <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
 <script>
 const CHAT_MAX = 6, EMOJI_MAX = 90;
@@ -152,7 +134,7 @@ function addSpot(ev) {
 }
 function dimChat() {
   const spot = !$("spot").classList.contains("hide") && !!$("spot").querySelector(".spot:not(.gone)");
-  $("chat").classList.toggle("dim", spot || !!$("flash").firstChild || !!$("reveal").firstChild);
+  $("chat").classList.toggle("dim", spot || !!$("flash").firstChild);
 }
 function addEmoji(ev) {
   for (let i = 0; i < Math.min(ev.n || 1, 10); i++) {
@@ -261,57 +243,13 @@ function showVote(v) {
     fillBars($("flash").firstChild, v);
   } else $("flash").replaceChildren();
 }
-// The results, while the results region plays. `age` is how long it has been up, so a reloaded page doesn't replay.
-const DRUMROLL_SECS = 5;
-let revealId = "", revealTimers = [];
-function showReveal(v) {
-  if (v && v.id === revealId) return;
-  revealTimers.forEach(clearTimeout);
-  revealTimers = [];
-  revealId = v ? v.id : "";
-  if (!v) return $("reveal").replaceChildren();
-  const card = el("div", "reveal"), head = el("h1", "", "THE RESULTS ARE IN…"), champ = el("div", "champ", v.options[v.winner].text);
-  const rows = v.options.map(choice);
-  card.append(head, ...rows, champ);
-  $("reveal").replaceChildren(card);
-  const set = shares => rows.forEach((row, i) => {
-    row.querySelector("i").style.width = shares[i] + "%";
-    row.querySelector(".pct").textContent = shares[i] + "%";
-  });
-  const finish = cheer => {
-    set(v.options.map(o => v.total ? Math.round(100 * o.votes / v.total) : 0));
-    rows[v.winner].classList.add("win");
-    head.textContent = v.total ? "🏆 THE WINNER IS" : "UP NEXT";
-    card.classList.add("done");
-    if (cheer) confetti();
-  };
-  const left = DRUMROLL_SECS - v.age;
-  if (left <= 0) return finish(false);
-  for (let t = 0; t < left - .9; t += .45) revealTimers.push(setTimeout(() => set(v.options.map(() => 10 + Math.floor(Math.random() * 80))), t * 1000));
-  revealTimers.push(setTimeout(() => set(v.options.map(o => v.total ? Math.round(100 * o.votes / v.total) : 0)), Math.max(0, left - .9) * 1000));
-  revealTimers.push(setTimeout(() => finish(true), left * 1000));
-}
-function confetti() {
-  for (let i = 0; i < 90; i++) {
-    const bit = el("div", "bit");
-    bit.style.left = Math.random() * 100 + "vw";
-    bit.style.background = BAR_COLORS[i % BAR_COLORS.length];
-    bit.style.setProperty("--t", (2.4 + Math.random() * 2) + "s");
-    bit.style.setProperty("--sway", (Math.random() * 20 - 10) + "vmin");
-    bit.style.animationDelay = Math.random() * .8 + "s";
-    bit.addEventListener("animationend", () => bit.remove());
-    $("reveal").append(bit);
-    setTimeout(() => bit.remove(), 8000);
-  }
-}
 function apply(data) {
   screen = data.screen;
   $("chat").classList.toggle("hide", screen.hidden || !screen.chat);
   $("emojis").classList.toggle("hide", screen.hidden || !screen.emojis);
   $("photos").classList.toggle("hide", screen.hidden || !screen.photos);
   showVote(data.vote);
-  showReveal(data.reveal);
-  $("spot").classList.toggle("hide", screen.hidden || !screen.chat || !!$("flash").firstChild || !!$("reveal").firstChild);
+  $("spot").classList.toggle("hide", screen.hidden || !screen.chat || !!$("flash").firstChild);
   const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr && !!data.join_url;
   $("qr").className = corner + (showQr ? "" : " hide");
   document.body.dataset.qr = showQr ? corner : "";

@@ -6,9 +6,11 @@ The poll opens during the song before the marked one (a few seconds in, or halfw
 starts. It can instead open when the marked song starts, and then closes at the next one. A marked folder ("pick a
 cover") offers the songs inside it. If the music goes somewhere else while a poll is open, the poll is cancelled.
 While a marked song plays, its poll is kept off the video.
+In a "choose your own song" folder (a song is picked by key), the picked song is the song before the next one: the
+folder's own waiting loop is not.
 
-The results region (named "- Results -" unless changed in the controls): put the vote on that folder. As it plays,
-the video reveals the winner, and the app then starts the winning song from inside the folder.
+The results region (named "- Results -" unless changed in the controls): put the vote on that folder. When the region
+ends, the app starts the winning song from inside the folder.
 """
 import threading, time
 
@@ -82,7 +84,8 @@ def find_item(setlists, item_id: str) -> "dict | None":
 
 def cue(setlists, item_id: str, child_index) -> dict:
     """What starting this song means for votes: "here" is its own (item id, vote), "next" that of the song after
-    it when voting for that one should open during this one, "first" whether nothing comes before it."""
+    it when voting for that one should open during this one, "first" whether nothing comes before it, "waiting"
+    whether this is a choose-your-own folder's loop, with no song picked yet."""
     for setlist in setlists if isinstance(setlists, list) else []:
         order = play_order(setlist.get("items"))
         at = next((i for i, it in enumerate(order) if it.get("id") == item_id), None)
@@ -94,9 +97,9 @@ def cue(setlists, item_id: str, child_index) -> dict:
         here = next(((it.get("id"), vote_of(it)) for it in picked + [item] if vote_of(it)), None)
         after = order[at + 1] if at + 1 < len(order) else None
         upcoming = vote_of(after) if after else None
-        return {"here": here, "first": at == 0,
+        return {"here": here, "first": at == 0, "waiting": bool(item.get("keycommand") and kids) and not picked,
                 "next": (after.get("id"), upcoming) if upcoming and upcoming["when"] != "start" else None}
-    return {"here": None, "first": False, "next": None}
+    return {"here": None, "first": False, "next": None, "waiting": False}
 
 
 class Votes:
@@ -108,18 +111,18 @@ class Votes:
         self.armed = None                        # the next song's vote, waiting for its moment
         self.playing = None                      # (item id, child) of the song the app last started
         self.past = {}                           # item id -> the last poll posted for it during this show
-        self.reveal = None                       # the result being shown while the results region plays
+        self.results = None                      # the poll to read while the results region plays
         self.error = ""
 
     def clear(self):
-        self.current, self.armed, self.playing, self.error, self.reveal = None, None, None, "", None
+        self.current, self.armed, self.playing, self.error, self.results = None, None, None, "", None
         self.done.clear()
         self.past.clear()
 
     def new_show(self):
         self.done.clear()
         self.past.clear()
-        self.armed, self.error, self.reveal = None, "", None
+        self.armed, self.error, self.results = None, "", None
 
     def post(self, item_id: str, vote: dict):
         """Posts the item's vote, once per show (so pause, resume or a restart don't post it again)."""
@@ -176,46 +179,24 @@ class Votes:
                 return                                       # couldn't reach Discord: try again shortly
         self.forget(left["message"])
 
-    def ready(self, r: dict) -> bool:
-        """Has Discord finished counting (or had long enough to)?"""
-        v = r["vote"]
-        return v["final"] or v is not self.current or time.time() - r["at"] > FINAL_WAIT_SECS + 2
-
-    @staticmethod
-    def decide(r: dict) -> int:
-        """The winner, settled once so the video and the music agree. A tie (or no votes): the first listed."""
+    def winner_for(self, item_id: str) -> dict:
+        """Which song inside the folder to start now that its results region is over ({} if there was no vote).
+        Settled once, so every device starts the same one. A tie (or no votes): the first listed."""
+        r = self.results
+        if not r or r["vote"]["item"] != item_id:
+            return {}
         if r["winner"] is None:
             counts = [o["votes"] for o in r["vote"]["options"]]
             r["winner"] = counts.index(max(counts))
-        return r["winner"]
-
-    def winner_for(self, item_id: str) -> dict:
-        """Which song inside the folder to start when its results region ends ({} if there was no vote)."""
-        r = self.reveal
-        if not r or r["vote"]["item"] != item_id:
-            return {}
-        name = r["vote"]["options"][self.decide(r)]["text"]
+        name = r["vote"]["options"][r["winner"]]["text"]
         child = next((i for i, n in enumerate(r["names"])
                       if same_name(str(n or "").strip()[:MAX_CHOICE_LEN], name)), None)
         return {} if child is None else {"child_index": child, "name": name}
 
-    def reveal_on_screen(self) -> "dict | None":
-        r = self.reveal
-        if not r or not self.ready(r):
-            return None
-        winner = self.decide(r)
-        r.setdefault("shown", time.time())
-        options = [{"text": o["text"], "votes": o["votes"]} for o in r["vote"]["options"]]
-        return {"id": f"{r['vote']['message']}-{r['at']}", "age": time.time() - r["shown"], "options": options,
-                "total": sum(o["votes"] for o in options), "winner": winner}
-
-    def stopped(self):
-        self.reveal = None
-
     def song_started(self, item_id: str, child_index, what: dict, start: float, end: float, results=None) -> bool:
         """The app pressed play (or restart) on a setlist song; `what` is cue()'s answer for it, and `results` the
         names inside the folder when this is the results region. True if the app should ask for a winner at its end."""
-        self.reveal = None
+        self.results = None
         here, nxt = what["here"], what["next"]
         # (a vote on a song inside a folder is known by that song's own id)
         key = (here[0] if here else item_id, -1 if child_index is None else child_index)
@@ -231,18 +212,16 @@ class Votes:
             if poll is self.current and not poll["closed"]:      # (opened during its own song)
                 threading.Thread(target=self.end, args=(poll,), daemon=True).start()
             self.armed = None                                    # the next vote waits for the winning song
-            self.reveal = {"vote": poll, "names": results, "winner": None, "at": time.time(), "start": start, "end": end}
+            self.results = {"vote": poll, "names": results, "winner": None}
             return True
         if here and (here[1]["when"] == "start" or what["first"]):        # nothing before it to vote during
             self.post(here[0], {**here[1], "when": "start"})
-        self.armed = {"item": nxt[0], "vote": nxt[1], "start": start, "end": end} if nxt else None
+        arm = nxt and not what["waiting"]          # a short loop waiting for a key isn't the song to vote during
+        self.armed = {"item": nxt[0], "vote": nxt[1], "start": start, "end": end} if arm else None
         return False
 
     def watch(self, playing: bool, position: float):
         """Opens the armed vote once the song before it has played long enough."""
-        r = self.reveal      # (REAPER moved somewhere else by itself; just after Play it may still report the old spot)
-        if r and playing and time.time() - r["at"] > 3 and not r["start"] - 1 <= position <= r["end"] + 1:
-            self.reveal = None
         a = self.armed
         if not a:
             return

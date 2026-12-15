@@ -612,7 +612,7 @@ class ScreenChange(BaseModel):
     votes: Optional[bool] = None
     highlight_every: Optional[int] = Field(None, ge=0, le=1800)   # seconds; 0: never
     highlight_secs: Optional[int] = Field(None, ge=5, le=60)
-    results_region: Optional[str] = Field(None, max_length=200)   # the region that reveals the winner
+    results_region: Optional[str] = Field(None, max_length=200)   # the region after which the winner plays
 
 
 class VoteStart(BaseModel):
@@ -682,10 +682,9 @@ def register(app, valid_token):
         with hub.lock:
             fresh = [e for e in hub.events if after >= 0 and e["seq"] > after]
             screen = hub.cfg["screen"]
-            shown = screen["votes"] and not screen["hidden"]
-            reveal = hub.votes.reveal_on_screen() if shown else None
-            vote = hub.votes.on_screen() if shown and not hub.votes.reveal and not hub.votes.over_its_song() else None
-            return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote, "reveal": reveal,
+            shown = screen["votes"] and not screen["hidden"] and not hub.votes.results and not hub.votes.over_its_song()
+            vote = hub.votes.on_screen() if shown else None
+            return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote,
                     "join_url": hub.cfg["join_url"], "page": page_stamp}
 
     @local.get("/overlay/media/{key}")
@@ -739,7 +738,6 @@ def register(app, valid_token):
                 if change.open and not hub.is_open():
                     hub.votes.new_show()                  # every marked song gets its vote again
                 hub.cfg["open_until"] = time.time() + OPEN_HOURS * 3600 if change.open else 0
-                hub.votes.stopped()
                 hub.start_highlight_round()
             if change.words is not None:
                 hub.cfg["words"] = [w.strip() for w in change.words if w.strip()][:200]
