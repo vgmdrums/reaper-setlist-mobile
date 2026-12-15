@@ -65,7 +65,7 @@ def message_text(question: str, options: list) -> str:
     """The message the audience reads."""
     def plain(text):
         return re.sub(r"([\\*_~`|>\[\]])", r"\\\1", " ".join(text.split()))
-    lines = [f"# \U0001F3B8 {plain(question)}", "**Type a number in this chat to vote:**", ""]
+    lines = [f"# {plain(question)}", "**Type a number in this chat to vote:**", ""]
     lines += [f"## {NUMBERS[i]}  {plain(name)}" for i, name in enumerate(options)]
     lines += ["", "-# One vote each. Send another number to change it."]
     return "\n".join(lines)

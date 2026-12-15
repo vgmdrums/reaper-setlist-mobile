@@ -52,14 +52,20 @@
   .opt.win .top { color: #facc15; }
   .bar .opt { flex: 1 1 26vmin; min-height: 5.2vmin; font-size: 3.1vmin; }
   .bar .opt .top { padding: .4vmin 1.4vmin; }
-  .flash { position: absolute; top: 55%; left: 50%; box-sizing: border-box; width: max-content; min-width: 90vmin; max-width: 150vmin;
+  .flash { position: absolute; top: 55%; left: 50%; box-sizing: border-box; width: max-content; min-width: 90vmin; max-width: min(150vmin, 96vw);
           padding: 2.4vmin 3vmin 3vmin; border-radius: 4vmin; background: rgba(10, 8, 14, .94); border: 1vmin solid #ec4899; text-align: center;
           box-shadow: 0 0 8vmin rgba(236, 72, 153, .7); transform: translate(-50%, -50%);
           animation: spot-mid .5s cubic-bezier(.2, 1.5, .4, 1) both, throb .9s ease-in-out .5s infinite; }
+  .flash.wide { width: 150vmin; }              /* room for long names, or three and more side by side */
   .flash h1 { margin: 0; font-size: 7.5vmin; line-height: 1.1; color: #fff; overflow-wrap: anywhere; }
   .flash h2 { margin: .3vmin 0 .8vmin; font-size: 5.5vmin; line-height: 1.1; color: #facc15; }
-  .flash .opt { margin-top: 1.2vmin; min-height: 9vmin; font-size: 5.5vmin; }
-  .flash .opt .top { padding: .6vmin 2.4vmin; }
+  /* the notice: the choices side by side, "VS" between them */
+  .versus { display: flex; flex-wrap: wrap; justify-content: center; align-items: stretch; gap: 2vmin; margin-top: 1.4vmin; }
+  .pick { flex: 1 1 32vmin; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.2vmin;
+          box-sizing: border-box; padding: 2.4vmin 2vmin; border-radius: 2.4vmin; background: var(--c); font-size: 6.5vmin; font-weight: 800;
+          line-height: 1.15; overflow-wrap: anywhere; text-shadow: 0 .2vmin .6vmin rgba(0, 0, 0, .7); }
+  .pick .num { min-width: 1.5em; border-radius: .3em; background: #fff; color: #14101c; text-shadow: none; }
+  .vs { align-self: center; font-size: 6vmin; font-weight: 900; font-style: italic; color: #fff; }
   @keyframes throb { 50% { border-color: #facc15; box-shadow: 0 0 11vmin rgba(250, 204, 21, .75); } }
   body.voting #qr.tl, body.voting #qr.tr, body.voting .shot { top: calc(var(--bar) + 2vmin); }
   body.voting[data-qr="tr"] .shot { top: calc(var(--bar) + 31vmin); }
@@ -204,6 +210,13 @@ function handle(ev) {
 }
 // "1 OR 2", "1, 2 OR 3", "1–5": what to type
 function howTo(n) { return n === 2 ? "1 OR 2" : n === 3 ? "1, 2 OR 3" : "1–" + n; }
+// a choice in the "vote now" notice: its number and name (the shares are only on the bar at the top)
+function contender(option, i) {
+  const card = el("div", "pick");
+  card.style.setProperty("--c", BAR_COLORS[i % BAR_COLORS.length]);
+  card.append(el("b", "num", i + 1), el("span", "", option.text));
+  return card;
+}
 // The running vote is redrawn from each answer of the companion, so a reloaded page simply picks it up again.
 const FLASH_SECS = 8;
 const BAR_COLORS = ["#ec4899", "#3b82f6", "#22c55e", "#f97316", "#a855f7", "#14b8a6", "#ef4444", "#eab308", "#6366f1", "#84cc16"];
@@ -245,11 +258,12 @@ function showVote(v) {
   // "vote now", once, as the vote opens
   if (!v.ended && v.age < FLASH_SECS) {
     if (!$("flash").firstChild) {
-      const card = el("div", "flash");
-      card.append(el("h1", "", v.question), el("h2", "", "TYPE " + howTo(v.options.length) + " IN THE CHAT"), ...v.options.map(choice));
+      const card = el("div", "flash" + (v.options.length > 2 || v.options.some(o => o.text.length > 14) ? " wide" : ""));
+      const versus = el("div", "versus");
+      v.options.forEach((option, i) => versus.append(...(i ? [el("div", "vs", "VS")] : []), contender(option, i)));
+      card.append(el("h1", "", v.question.replace(/^UP NEXT:.*/, "UP NEXT")), el("h2", "", "TYPE " + howTo(v.options.length) + " IN THE CHAT"), versus);
       $("flash").replaceChildren(card);
     }
-    fillBars($("flash").firstChild, v);
   } else $("flash").replaceChildren();
 }
 function apply(data) {
