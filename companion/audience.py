@@ -10,8 +10,9 @@ Pictures (photos, GIFs, stickers) wait for approval before they are shown: a Dis
 message (❌ rejects it), or a tap in the controls. With that switched off they all show right away. Custom emoji pictures are only shown when they are this server's own, and animations only when
 they come from Discord's GIF button (uploaded GIF files and pictures linked from other websites are left off).
 
-Nothing is posted to Discord. Nobody's messages are changed or deleted, except by "Delete all messages" in the
-controls: "Remove" and "Block" only concern what goes on screen, and a message deleted in Discord leaves the screen too.
+The only thing ever posted to Discord is a vote (votes.py): a numbered list of songs, which the audience answers by
+typing a number. Nobody's messages are changed or deleted, except by "Delete all messages" in the controls: "Remove"
+and "Block" only concern what goes on screen, and a message deleted in Discord leaves the screen too.
 """
 import hashlib, io, json, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from collections import OrderedDict, deque
@@ -25,6 +26,7 @@ from pydantic import BaseModel, Field
 
 import pairing
 import video_window
+import votes
 
 API = "https://discord.com/api/v10"
 AGENT = "DiscordBot (setlist-audience-screen, 1.0)"
@@ -38,9 +40,9 @@ GIF_SOURCES = ("klipy.com", "tenor.com", "giphy.com")      # what Discord's GIF 
 APPROVE, REJECT = "\u2705", "\u274c"                          # a moderator's reaction on a waiting picture
 # who counts as a moderator: may manage messages or time people out, or runs the server
 MOD_PERMISSIONS = (1 << 3) | (1 << 5) | (1 << 13) | (1 << 40)
-# bot permissions asked for: View Channel, Read Message History, Create Invite, and Manage Messages for
-# "Delete all messages"
-BOT_PERMISSIONS = (1 << 10) | (1 << 16) | 1 | (1 << 13)
+# bot permissions asked for: View Channel, Read Message History, Create Invite, Send Messages (votes), and
+# Manage Messages for "Delete all messages"
+BOT_PERMISSIONS = (1 << 10) | (1 << 16) | 1 | (1 << 11) | (1 << 13)
 BULK_MAX_AGE = 13.9 * 86400          # Discord only deletes in bulk what is younger than two weeks
 MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)
 
@@ -144,7 +146,10 @@ class Audience:
         self.reacted = {}                             # (message id, emoji) -> (count, when looked at)
         self.chats = 0                      # chat messages taken in, to tell new ones from old
         self.picked_up_to = 0               # a highlight only comes from messages after this one
+        self.votes = votes.Votes(self, discord)
+        self.transport = lambda: (False, 0.0)     # (REAPER playing?, position): given by the app
         self.wiping = {"running": False, "deleted": 0, "error": ""}     # "Delete all messages"
+        self.regions = lambda: []                 # names of the REAPER project's regions: given by the app
         self.highlight_from = time.time()   # the next one is due this long after
         self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
@@ -162,7 +167,8 @@ class Audience:
                     stored = {}
                 screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br",
                           "photo_secs": 8, "chat_secs": 25, "approve": True,
-                          "highlight_every": 120, "highlight_secs": 10}
+                          "highlight_every": 120, "highlight_secs": 10, "votes": True,
+                          "results_region": "- Results -"}
                 screen.update(stored.get("screen") or {})
                 join = stored.get("join_url", "")
                 self._cfg = {
@@ -173,6 +179,7 @@ class Audience:
                     "open_until": float(stored.get("open_until") or 0),
                     "words": list(stored.get("words") or []), "blocked": dict(stored.get("blocked") or {}),
                     "screen": screen, "video_behind": bool(stored.get("video_behind")),
+                    "open_vote": stored.get("open_vote"),        # to close it if the app is restarted mid-vote
                 }
             return self._cfg
 
@@ -236,7 +243,7 @@ class Audience:
     def highlight_if_due(self):
         screen = self.cfg["screen"]
         every = screen["highlight_every"]
-        if (every and screen["chat"] and not screen["hidden"] and self.is_open()
+        if (every and screen["chat"] and not screen["hidden"] and self.is_open() and not self.votes.announcing()
                 and time.time() - self.highlight_from >= every):
             self.highlight()
 
@@ -499,6 +506,9 @@ class Audience:
             mid = message["id"]
             record = self.seen.get(mid)
             self.seen[mid] = self.remember(message)
+            voter = from_a_person(message) and message["author"]["id"] not in self.cfg["blocked"]
+            if from_a_person(message) and self.votes.count(message, voter):
+                continue                                # a vote: counted, not put up as chat
             if record is None:
                 self.take(message, show=self.primed)
             elif self.primed:
@@ -523,7 +533,7 @@ class Audience:
             self.emit({"type": "clear"})
 
     def wipe_channel(self):
-        """Deletes the live-show channel's messages in Discord, for everyone. Pinned messages stay."""
+        """Deletes the live-show channel's messages in Discord, for everyone. Pinned messages and an open vote stay."""
         token, channel = self.cfg["token"], self.cfg["channel_id"]
         state = self.wiping
 
@@ -543,7 +553,9 @@ class Audience:
                 if not batch:
                     break
                 before = batch[-1]["id"]                    # newest first, so this walks back through the history
-                doomed = [m for m in batch if not m.get("pinned")]
+                vote = self.votes.current
+                keep = vote["message"] if vote and not vote["closed"] else None
+                doomed = [m for m in batch if not m.get("pinned") and m["id"] != keep]
                 recent = [m["id"] for m in doomed if age_of(m) < BULK_MAX_AGE]
                 if len(recent) < 2:
                     recent = []
@@ -574,7 +586,9 @@ class Audience:
                 if self.configured():
                     self.poll_once()
                     self.highlight_if_due()
-                    delay = 1.5 if self.is_open() else 5.0
+                    self.votes.watch(*self.transport())
+                    self.votes.tick()
+                    delay = 1.5 if self.is_open() or self.votes.running() else 5.0
                 else:
                     self.status = "setup"
                     self.message = "Choose the channel" if self.cfg["token"] else "Not set up yet"
@@ -592,12 +606,33 @@ class Audience:
             self.items.clear(); self.media.clear(); self.seen.clear(); self.names.clear(); self.removed.clear()
             self.emojis, self.emojis_at = set(), 0.0
             self.guild, self.mods, self.reacted = None, {}, {}
+            self.votes.clear()
             self.primed = False
             self.emit({"type": "clear"})
         self.wake.set()
 
 
 hub = Audience()
+
+
+def song_started(setlists_path: str, item_id: str, child_index: Optional[int], start: float, end: float,
+                 region: str = "") -> bool:
+    """Told by the app's Play: posts or lines up whatever votes go with the song that just started. True when it is
+    the results region, so the app is to ask which song won when it ends."""
+    try:
+        if not (hub.configured() and hub.is_open()):
+            return False
+        with open(setlists_path, "r", encoding="utf-8") as f:
+            setlists = json.load(f)
+        item, results = votes.find_item(setlists, item_id), None
+        if item and (child_index is None or child_index < 0) and votes.same_name(
+                region or item.get("name"), hub.cfg["screen"]["results_region"]):
+            results = [k.get("name") for k in item.get("children") or []]
+        return hub.votes.song_started(item_id, child_index, votes.cue(setlists, item_id, child_index),
+                                      start, end, results)
+    except Exception as e:                               # a vote must never get in the way of playing
+        print(f"audience vote error: {e}")
+        return False
 
 
 # ── who may call what ────────────────────────────────────────────────────────
@@ -633,8 +668,19 @@ class ScreenChange(BaseModel):
     photo_secs: Optional[int] = Field(None, ge=3, le=120)
     chat_secs: Optional[int] = Field(None, ge=0, le=600)        # 0: stays until newer messages push it off
     approve: Optional[bool] = None
+    votes: Optional[bool] = None
     highlight_every: Optional[int] = Field(None, ge=0, le=1800)   # seconds; 0: never
     highlight_secs: Optional[int] = Field(None, ge=5, le=60)
+    results_region: Optional[str] = Field(None, max_length=200)   # the region after which the winner plays
+
+
+class VoteStart(BaseModel):
+    item_id: str = ""
+    question: str = ""
+    options: List[str]
+    folder: bool = False
+    when: str = "before"
+    after: int = 10
 
 
 class VideoChange(BaseModel):
@@ -695,7 +741,9 @@ def register(app, valid_token):
         with hub.lock:
             fresh = [e for e in hub.events if after >= 0 and e["seq"] > after]
             screen = hub.cfg["screen"]
-            return {"seq": hub.seq, "events": fresh, "screen": screen,
+            shown = screen["votes"] and not screen["hidden"]
+            vote = hub.votes.on_screen() if shown else None
+            return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote,
                     "join_url": hub.cfg["join_url"], "page": page_stamp}
 
     @local.get("/overlay/media/{key}")
@@ -731,7 +779,8 @@ def register(app, valid_token):
             out = {"configured": hub.configured(), "status": hub.status, "message": hub.message,
                    "server": {"open": hub.is_open(), "words": cfg["words"], "blocked": len(cfg["blocked"])},
                    "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "waiting": len(waiting),
-                   "video_behind": cfg["video_behind"], "local": is_local(request),
+                   "vote": hub.votes.snapshot(), "vote_error": hub.votes.error,
+                   "video_behind": cfg["video_behind"], "local": is_local(request), "regions": hub.regions(),
                    "wiping": hub.wiping, "channel_name": cfg["channel_name"]}
         if out["local"]:           # the bot token itself is never sent back
             out |= {"has_token": bool(cfg["token"]), "guild_id": cfg["guild_id"], "channel_id": cfg["channel_id"],
@@ -746,6 +795,8 @@ def register(app, valid_token):
     def show(change: ShowChange):
         with hub.lock:
             if change.open is not None:
+                if change.open and not hub.is_open():
+                    hub.votes.new_show()                  # every marked song gets its vote again
                 hub.cfg["open_until"] = time.time() + OPEN_HOURS * 3600 if change.open else 0
                 hub.start_highlight_round()
             if change.words is not None:
@@ -770,6 +821,26 @@ def register(app, valid_token):
             hub.save()
         video_window.tidy(change.behind)
         return {"status": "ok"}
+
+    @control.post("/vote")
+    def vote_now(req: VoteStart):
+        """Post a vote right away (the "Send now" button)."""
+        if not hub.configured():
+            raise HTTPException(409, "Set up the Discord channel first")
+        if not hub.is_open():
+            raise HTTPException(409, "Open the show first")
+        vote = votes.clean(req.model_dump())
+        if not vote:
+            raise HTTPException(400, "A vote needs at least two different choices")
+        if not hub.votes.start(req.item_id or f"now-{time.time()}", vote):
+            raise HTTPException(502, hub.votes.error)
+        return {"status": "posted"}
+
+    @control.post("/vote/end")
+    def vote_end():
+        hub.votes.end()
+        hub.wake.set()
+        return {"status": "ended"}
 
     @control.post("/highlight")
     def highlight():

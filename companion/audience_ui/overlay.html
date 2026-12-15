@@ -30,6 +30,39 @@
   .spot img { height: 6vmin; width: auto; vertical-align: -1.2vmin; }
   .spot.gone { opacity: 0; }
   @keyframes spot-in { from { opacity: 0; transform: translateX(-50%) scale(.4); } }
+  /* a running vote: a results bar across the top, and "vote now" filling the middle when it opens */
+  .bar { position: absolute; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: .8vmin;
+          box-sizing: border-box; padding: .8vmin 1.2vmin; background: rgba(10, 8, 14, .9); border-bottom: .5vmin solid #ec4899; }
+  .bar .title { display: flex; flex-direction: column; justify-content: center; font-size: 3.2vmin; font-weight: 800; line-height: 1.15;
+                color: #ff77c0; padding-right: .6vmin; }
+  .bar .title small { font-size: 2.4vmin; color: #fff; }
+  .opt .num { display: inline-block; min-width: 1.5em; margin-right: .5em; border-radius: .3em; background: #fff; color: #14101c;
+              text-align: center; text-shadow: none; }
+  .bar.open .title { animation: call 1.2s ease-in-out infinite; }
+  @keyframes call { 50% { color: #facc15; } }
+  /* a choice is one bar that fills to its share, with the name and the percentage written inside it */
+  .opt { position: relative; display: flex; align-items: center; min-width: 0; overflow: hidden; border-radius: 1.2vmin;
+         background: rgba(255, 255, 255, .16); font-weight: 800; --c: #ec4899; }
+  .opt i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--c); transition: width .5s; }
+  .opt .top { position: relative; flex: 1; display: flex; justify-content: space-between; align-items: center; gap: 2vmin;
+              min-width: 0; text-shadow: 0 .2vmin .6vmin rgba(0, 0, 0, .9), 0 0 .3vmin rgba(0, 0, 0, .9); }
+  .opt .top span:first-child { overflow-wrap: anywhere; min-width: 0; text-align: left; line-height: 1.15; }
+  .opt .top .pct { font-variant-numeric: tabular-nums; }
+  .opt.win { box-shadow: inset 0 0 0 .5vmin #facc15; }
+  .opt.win .top { color: #facc15; }
+  .bar .opt { flex: 1 1 26vmin; min-height: 5.2vmin; font-size: 3.1vmin; }
+  .bar .opt .top { padding: .4vmin 1.4vmin; }
+  .flash { position: absolute; top: 55%; left: 50%; box-sizing: border-box; width: max-content; min-width: 90vmin; max-width: 150vmin;
+          padding: 2.4vmin 3vmin 3vmin; border-radius: 4vmin; background: rgba(10, 8, 14, .94); border: 1vmin solid #ec4899; text-align: center;
+          box-shadow: 0 0 8vmin rgba(236, 72, 153, .7); transform: translate(-50%, -50%);
+          animation: spot-mid .5s cubic-bezier(.2, 1.5, .4, 1) both, throb .9s ease-in-out .5s infinite; }
+  .flash h1 { margin: 0; font-size: 7.5vmin; line-height: 1.1; color: #fff; overflow-wrap: anywhere; }
+  .flash h2 { margin: .3vmin 0 .8vmin; font-size: 5.5vmin; line-height: 1.1; color: #facc15; }
+  .flash .opt { margin-top: 1.2vmin; min-height: 9vmin; font-size: 5.5vmin; }
+  .flash .opt .top { padding: .6vmin 2.4vmin; }
+  @keyframes throb { 50% { border-color: #facc15; box-shadow: 0 0 11vmin rgba(250, 204, 21, .75); } }
+  body.voting #qr.tl, body.voting #qr.tr, body.voting .shot { top: calc(var(--bar) + 2vmin); }
+  body.voting[data-qr="tr"] .shot { top: calc(var(--bar) + 31vmin); }
   .float { position: absolute; bottom: -8vmin; font-size: 7vmin; line-height: 1; will-change: transform, opacity;
            animation: rise var(--t) linear forwards; filter: drop-shadow(0 0 1vmin rgba(0, 0, 0, .5)); }
   @keyframes rise {
@@ -62,6 +95,8 @@
   <div id="emojis"></div>
   <div id="photos"></div>
   <div id="spot"></div>
+  <div id="vote"></div>
+  <div id="flash"></div>
   <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
 <script>
 const CHAT_MAX = 6, EMOJI_MAX = 90;
@@ -103,7 +138,7 @@ function addSpot(ev) {
 }
 function dimChat() {
   const spot = !$("spot").classList.contains("hide") && !!$("spot").querySelector(".spot:not(.gone)");
-  $("chat").classList.toggle("dim", spot);
+  $("chat").classList.toggle("dim", spot || !!$("flash").firstChild);
 }
 function addEmoji(ev) {
   for (let i = 0; i < Math.min(ev.n || 1, 10); i++) {
@@ -167,12 +202,63 @@ function handle(ev) {
     if (!showing) nextPhoto();
   }
 }
+// "1 OR 2", "1, 2 OR 3", "1–5": what to type
+function howTo(n) { return n === 2 ? "1 OR 2" : n === 3 ? "1, 2 OR 3" : "1–" + n; }
+// The running vote is redrawn from each answer of the companion, so a reloaded page simply picks it up again.
+const FLASH_SECS = 8;
+const BAR_COLORS = ["#ec4899", "#3b82f6", "#22c55e", "#f97316", "#a855f7", "#14b8a6", "#ef4444", "#eab308", "#6366f1", "#84cc16"];
+function choice(option, i) {
+  const row = el("div", "opt"), top = el("div", "top");
+  row.style.setProperty("--c", BAR_COLORS[i % BAR_COLORS.length]);
+  const name = el("span");
+  name.append(el("b", "num", i + 1), option.text);
+  top.append(name, el("span", "pct", "0%"));
+  row.append(el("i"), top);
+  return row;
+}
+function fillBars(card, v) {
+  card.querySelectorAll(".opt").forEach((row, i) => {
+    const share = v.total ? Math.round(100 * v.options[i].votes / v.total) : 0;
+    row.querySelector("i").style.width = share + "%";
+    row.querySelector(".pct").textContent = share + "%";
+    row.classList.toggle("win", v.winners.includes(i));
+  });
+}
+function showVote(v) {
+  let bar = $("vote").firstChild;
+  if (!v) {
+    $("vote").replaceChildren(); $("flash").replaceChildren();
+    document.body.classList.remove("voting");
+    return;
+  }
+  if (!bar || bar.dataset.id !== v.id) {
+    bar = el("div", "bar"); bar.dataset.id = v.id;
+    bar.append(el("div", "title"), ...v.options.map(choice));
+    $("vote").replaceChildren(bar);
+  }
+  bar.firstChild.replaceChildren(el("span", "", v.final ? "THE VOTE IS IN" : v.ended ? "COUNTING…" : "VOTE FOR WHAT IS NEXT!"));
+  if (!v.ended) bar.firstChild.append(el("small", "", "TYPE " + howTo(v.options.length) + " IN THE CHAT"));
+  bar.classList.toggle("open", !v.ended);
+  fillBars(bar, v);
+  document.body.classList.add("voting");
+  document.body.style.setProperty("--bar", bar.offsetHeight + "px");
+  // "vote now", once, as the vote opens
+  if (!v.ended && v.age < FLASH_SECS) {
+    if (!$("flash").firstChild) {
+      const card = el("div", "flash");
+      card.append(el("h1", "", v.question), el("h2", "", "TYPE " + howTo(v.options.length) + " IN THE CHAT"), ...v.options.map(choice));
+      $("flash").replaceChildren(card);
+    }
+    fillBars($("flash").firstChild, v);
+  } else $("flash").replaceChildren();
+}
 function apply(data) {
   screen = data.screen;
   $("chat").classList.toggle("hide", screen.hidden || !screen.chat);
   $("emojis").classList.toggle("hide", screen.hidden || !screen.emojis);
   $("photos").classList.toggle("hide", screen.hidden || !screen.photos);
-  $("spot").classList.toggle("hide", screen.hidden || !screen.chat);
+  showVote(data.vote);
+  $("spot").classList.toggle("hide", screen.hidden || !screen.chat || !!$("flash").firstChild);
   const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr && !!data.join_url;
   $("qr").className = corner + (showQr ? "" : " hide");
   document.body.dataset.qr = showQr ? corner : "";
