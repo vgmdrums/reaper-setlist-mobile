@@ -6,6 +6,7 @@ The poll opens during the song before the marked one (a few seconds in, or halfw
 starts. It can instead open when the marked song starts, and then closes at the next one. A marked folder ("pick a
 cover") offers the songs inside it. If the music goes somewhere else while a poll is open, the poll is cancelled.
 While a marked song plays, its poll is kept off the video.
+Playing the song before again after its poll has closed posts a new one; while it's open, the same poll stays.
 In a "choose your own song" folder (a song is picked by key), the picked song is the song before the next one: the
 folder's own waiting loop is not.
 
@@ -125,7 +126,7 @@ class Votes:
         self.armed, self.error, self.results = None, "", None
 
     def post(self, item_id: str, vote: dict):
-        """Posts the item's vote, once per show (so pause, resume or a restart don't post it again)."""
+        """Posts the item's vote, unless it has one already (so pause, resume or a restart don't post it twice)."""
         if not (self.hub.configured() and self.hub.is_open()) or item_id in self.done:
             return
         self.done.add(item_id)
@@ -217,6 +218,10 @@ class Votes:
         if here and (here[1]["when"] == "start" or what["first"]):        # nothing before it to vote during
             self.post(here[0], {**here[1], "when": "start"})
         arm = nxt and not what["waiting"]          # a short loop waiting for a key isn't the song to vote during
+        if arm:                                    # back to the song before a finished vote: it gets a new one
+            last = self.past.get(nxt[0])
+            if last and last["closed"]:
+                self.done.discard(nxt[0])
         self.armed = {"item": nxt[0], "vote": nxt[1], "start": start, "end": end} if arm else None
         return False
 
