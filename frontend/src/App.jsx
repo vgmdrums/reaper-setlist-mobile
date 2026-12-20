@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useReducer } from "react";
 import React from "react";
 import {
-  DndContext, closestCenter, PointerSensor, KeyboardSensor,
-  useSensor, useSensors, DragOverlay,
+  DndContext, closestCenter, pointerWithin, PointerSensor, KeyboardSensor,
+  useSensor, useSensors, DragOverlay, useDraggable, useDroppable,
 } from "@dnd-kit/core";
 import {
   arrayMove, SortableContext, verticalListSortingStrategy,
@@ -10,6 +10,10 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import "./App.css";
+import {
+  MAX_NEST, findNode, updateNode, removeNode, insertNode, insertAfter, isInside, canNest, canAddSection,
+  playOrder, sequence, targetOf, itemsOf, sections, mapSections, moveNode, dropSpot, isBranch,
+} from "./setlistTree";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Pairing token — the Android WebView navigates here as .../?token=<token>
@@ -276,10 +280,17 @@ function VoteEditor({ item, songNames, onSave, onRemove, onClose }) {
   );
 }
 
-function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay }) {
+// One more row of the region list that can be dragged into a section or folder of the setlist.
+function DraggableRegionRow(props) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: "region:" + props.region.id, data: { region: props.region } });
+  return <RegionRow {...props} dragRef={setNodeRef} dragProps={{ ...attributes, ...listeners }} dragging={isDragging} />;
+}
+
+function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay, dragRef, dragProps, dragging }) {
   return (
     <div
-      className={`region-row${highlighted ? " hl" : ""}${added ? " added" : ""}`}
+      ref={dragRef} {...dragProps}
+      className={`region-row${highlighted ? " hl" : ""}${added ? " added" : ""}${dragging ? " dragging" : ""}`}
       style={{ "--rc": region.color }}
       onClick={onClick}
     >
@@ -297,12 +308,13 @@ function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Child row (inside a folder item)
 // ─────────────────────────────────────────────────────────────────────────────
-function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying, editMode, onSelect, onRemove, onPlay, position, dragAttrs, dragListeners, onEditVote }) {
+function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying, editMode, onSelect, onRemove, onPlay, onPause, onReplace, position, dragAttrs, dragListeners, onEditVote }) {
   const live = child; // caller passes getLiveItem(child) already
   const dur = live.end - live.start;
   const progress = isCurrent && dur > 0 ? Math.max(0, Math.min(1, (position - live.start) / dur)) : 0;
   return (
-    <div className={"child-row" + (isCurrent ? " current" : "") + (isCurrent && isPlaying ? " playing" : "")}>
+    <div className={"child-row" + (isCurrent ? " current" : "") + (isCurrent && isPlaying ? " playing" : "")}
+      onContextMenu={editMode && onReplace ? e => { e.preventDefault(); onReplace(child, e); } : undefined}>
       {isCurrent && progress > 0 && <div className="sl-progress-fill" style={{width: (progress*100)+"%"}} />}
       <div className="child-connector" />
       {editMode && dragListeners && (
@@ -320,7 +332,9 @@ function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying
           {onEditVote && <button className={"sl-btn" + (live.vote || (live.isFolder && live.keycommand) ? " vote-on" : "")} onClick={() => onEditVote(live)} title="Audience vote">🗳</button>}
           <button className="sl-btn remove" onClick={onRemove} title="Remove">✕</button>
         </>) : (
-          <button className="sl-btn play" onClick={onPlay} title="Play">▶</button>
+          isCurrent && isPlaying
+            ? <button className="sl-btn pause" onClick={onPause} title="Pause">⏸</button>
+            : <button className="sl-btn play" onClick={onPlay} title="Play">▶</button>
         )}
       </div>
     </div>
@@ -330,12 +344,14 @@ function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying
 // ─────────────────────────────────────────────────────────────────────────────
 // ContainerHeader component
 // ─────────────────────────────────────────────────────────────────────────────
-function ContainerHeader({ item, editMode, highlighted, onCollapse, onRename, onRemove, onAddChild, onToggleSoundcheck, onToggleDisabled, onSelectFirst, activeChildName, hasPACWaiting, totalTime, dragAttrs, dragListeners }) {
+function ContainerHeader({ item, editMode, highlighted, onCollapse, onRename, onRemove, onAddChild, onAddSection, onToggleSoundcheck, onToggleDisabled, onSelectFirst, activeChildName, hasPACWaiting, totalTime, dragAttrs, dragListeners }) {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(item.name);
   function commit() { setEditing(false); onRename(item.id, name); }
+  // dropping a song (or a section) on the header puts it into the section
+  const { setNodeRef, isOver } = useDroppable({ id: "hdr:" + item.id, disabled: !editMode });
   return (
-    <div className={`container-header${item.isSoundcheck ? " soundcheck-hdr" : ""}${item.disabled ? " disabled-hdr" : ""}${highlighted ? " highlighted" : ""}`}
+    <div ref={setNodeRef} className={`container-header${item.isSoundcheck ? " soundcheck-hdr" : ""}${item.disabled ? " disabled-hdr" : ""}${highlighted ? " highlighted" : ""}${isOver ? " drop-over" : ""}`}
       onClick={e => { if (!editing && !e.target.closest("button, input")) onSelectFirst?.(); }}>
       {editMode && (
         <div className="container-drag" {...dragAttrs} {...dragListeners} title="Drag to reorder">⣿</div>
@@ -360,6 +376,7 @@ function ContainerHeader({ item, editMode, highlighted, onCollapse, onRename, on
       {editMode && (
         <div className="container-actions">
           <button className="container-btn" onClick={() => onAddChild(item.id)} title="Add highlighted region">+ Region</button>
+          {onAddSection && <button className="container-btn" onClick={() => onAddSection(item.id)} title="Add a section inside this one">+ Section</button>}
           <button
             className={`container-btn${item.isSoundcheck ? " soundcheck-active" : ""}`}
             onClick={() => onToggleSoundcheck(item.id)}
@@ -383,13 +400,13 @@ function ContainerHeader({ item, editMode, highlighted, onCollapse, onRename, on
 // Sortable container block wrapper
 // ─────────────────────────────────────────────────────────────────────────────
 function SortableContainerBlock({ id, editMode, className, children }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging, isOver } =
     useSortable({ id, disabled: !editMode });
   return (
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.2 : 1 }}
-      className={`container-block${className ? " " + className : ""}`}
+      className={`container-block${className ? " " + className : ""}${isOver && !isDragging ? " drop-before" : ""}`}
     >
       {children({ dragAttrs: attributes, dragListeners: listeners })}
     </div>
@@ -400,11 +417,12 @@ function SortableContainerBlock({ id, editMode, className, children }) {
 // Sortable PAC leaf wrapper
 // ─────────────────────────────────────────────────────────────────────────────
 function SortableLeafItem({ id, disabled, children }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging, isOver } =
     useSortable({ id, disabled });
   return (
     <div
       ref={setNodeRef}
+      className={isOver && !isDragging ? "drop-before" : undefined}
       style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.2 : 1 }}
     >
       {children(attributes, listeners)}
@@ -412,12 +430,22 @@ function SortableLeafItem({ id, disabled, children }) {
   );
 }
 
+// The strip at the end of a section's or folder's list (and of the whole setlist) that a dragged song is dropped on
+// to go in there. Only there while something is being dragged.
+function DropZone({ id, label, dragging }) {
+  const { setNodeRef, isOver } = useDroppable({ id });
+  if (!dragging) return null;
+  return <div ref={setNodeRef} className={"drop-zone" + (isOver ? " over" : "")}>{label}</div>;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Sortable setlist row
 // ─────────────────────────────────────────────────────────────────────────────
-function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode, onPlay, onPause, onRemove, onFocus, isFocused, position, onToggleLoop, onToggleFolder, onToggleCollapsed, onToggleKeycommand, onEditVote }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
+function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode, onPlay, onPause, onRemove, onFocus, isFocused, position, onToggleLoop, onToggleFolder, onToggleCollapsed, onToggleKeycommand, onEditVote, onReplace }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging, isOver } =
     useSortable({ id: item.id, disabled: !editMode });
+  // a folder takes a dropped song in
+  const { setNodeRef: setDropRef, isOver: isOverFolder } = useDroppable({ id: "hdr:" + item.id, disabled: !editMode || !item.isFolder });
   const ref = useRef(null);
   useEffect(() => { if (isFocused && ref.current) ref.current.focus(); }, [isFocused]);
 
@@ -428,11 +456,12 @@ function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode,
 
   return (
     <div
-      ref={el => { setNodeRef(el); ref.current = el; }}
+      ref={el => { setNodeRef(el); setDropRef(el); ref.current = el; }}
       style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.2 : 1 }}
-      className={"sl-row" + (isCurrent ? " current" : "") + (isCurrent && isPlaying ? " playing" : "") + (isFocused ? " focused" : "")}
+      className={"sl-row" + (isCurrent ? " current" : "") + (isCurrent && isPlaying ? " playing" : "") + (isFocused ? " focused" : "") + (isOverFolder ? " drop-over" : isOver && !isDragging ? " drop-before" : "")}
       tabIndex={0} onFocus={onFocus}
       onDoubleClick={() => onPlay(item, index)}
+      onContextMenu={editMode && onReplace ? e => { e.preventDefault(); onReplace(item, e); } : undefined}
     >
       {isCurrent && progress > 0 && (
         <div className="sl-progress-fill" style={{ width: (progress * 100) + "%" }} />
@@ -450,7 +479,9 @@ function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode,
       </div>
       {editMode ? (
         <div className="sl-actions">
-          <button className="sl-btn play" onClick={() => onPlay(item, index)} title="Play">▶</button>
+          {isCurrent && isPlaying
+            ? <button className="sl-btn pause" onClick={onPause} title="Pause">⏸</button>
+            : <button className="sl-btn play" onClick={() => onPlay(item, index)} title="Play">▶</button>}
           <button className="sl-btn remove" onClick={() => onRemove(item.id)} title="Remove">✕</button>
           <div className="sl-flags">
             <button className={"sl-flag-btn" + (item.infiniteLoop ? " active" : "")} onClick={e => { e.stopPropagation(); onToggleLoop(item.id); }} title="Infinite loop">∞</button>
@@ -1007,18 +1038,38 @@ function insertAfterItem(items, targetId, newItem) {
   return found ? next : [...items, newItem];
 }
 
-function SongSearch({ regions, recentNames, onChoose, onClose }) {
+// The nearest ancestor that scrolls.
+function scrollParent(el) {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY;
+    if ((oy === "auto" || oy === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
+}
+// Brings `el` into view the way the song list wants it: left alone when it's already visible; otherwise scrolled so it
+// sits a QUARTER of the way down (not jammed against the top or bottom edge).
+function revealInQuarter(el) {
+  const box = scrollParent(el);
+  if (!box) return;
+  const b = box.getBoundingClientRect(), r = el.getBoundingClientRect();
+  if (r.top >= b.top && r.bottom <= b.bottom) return;
+  box.scrollTo({ top: Math.max(0, box.scrollTop + r.top - b.top - box.clientHeight * 0.25), behavior: "smooth" });
+}
+
+function SongSearch({ regions, recentNames, onChoose, onClose, title = "FIND A SONG", hint = "Pick a song to add it after the selected song and play it.", all = false }) {
   const [query, setQuery] = useState("");
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const byName = new Map(regions.map(r => [r.name, r]));
+  // `all`: with nothing typed, every region is listed (picking a replacement) instead of the recent songs
   const list = words.length
     ? regions.filter(r => words.every(w => r.name.toLowerCase().includes(w))).slice(0, 100)
+    : all ? regions.slice(0, 100)
     : recentNames.map(n => byName.get(n)).filter(Boolean);
   return (
     <div className="overlay settings-overlay song-search">
       <div className="new-sl-modal settings-screen">
         <div className="modal-hdr">
-          <span>FIND A SONG</span>
+          <span>{title}</span>
           <button className="fm-close" onClick={onClose} aria-label="Close">✕</button>
         </div>
         <div className="song-search-box">
@@ -1030,8 +1081,8 @@ function SongSearch({ regions, recentNames, onChoose, onClose }) {
           {query && <button className="search-clear" onClick={() => setQuery("")}>✕</button>}
         </div>
         <div className="modal-body song-search-list">
-          <div className="settings-section-title">{words.length ? `${list.length} MATCH${list.length === 1 ? "" : "ES"}` : "RECENT"}</div>
-          <p className="sd-hint">Pick a song to add it after the selected song and play it.</p>
+          <div className="settings-section-title">{words.length ? `${list.length} MATCH${list.length === 1 ? "" : "ES"}` : all ? "ALL REGIONS" : "RECENT"}</div>
+          <p className="sd-hint">{hint}</p>
           {list.length === 0 ? (
             <div className="mstage-empty">
               {words.length ? "No songs match" : regions.length ? "No recent songs yet — type to search" : "No songs — REAPER has no regions to pick from"}
@@ -1551,7 +1602,125 @@ function useDeviceSettings(sheets) {
            padLayout, setPadLayout, savedPads, savePad, deletePad };
 }
 
-function DeviceSettings({ ds, canControl, onAudience }) {
+// ─────────────────────────────────────────────────────────────────────────────
+// Announcer — says each song's name as it starts, in a Windows voice (Microsoft Mark), out of the output you choose
+// (companion/announcer.py). The words for a song are filed under its REGION NAME, so they are the same in every setlist.
+// ─────────────────────────────────────────────────────────────────────────────
+const jsonHeaders = { "Content-Type": "application/json" };
+const annKey = name => (name || "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();   // same as announcer.key() in the companion
+
+function AnnouncerSettings() {
+  const [cfg, setCfg] = useState(null);
+  const [msg, setMsg] = useState("");
+  const timer = useRef(null);
+  useEffect(() => {
+    fetch(`${API}/announce/config`).then(r => (r.ok ? r.json() : Promise.reject())).then(setCfg).catch(() => setMsg("The companion did not answer."));
+    return () => clearTimeout(timer.current);
+  }, []);
+  function put(patch, later) {
+    setCfg(c => ({ ...c, ...patch }));
+    clearTimeout(timer.current);
+    const send = () => fetch(`${API}/announce/config`, { method: "PUT", headers: jsonHeaders, body: JSON.stringify(patch) }).catch(() => setMsg("Could not save."));
+    if (later) timer.current = setTimeout(send, 350); else send();
+  }
+  function test() {
+    setMsg("");
+    fetch(`${API}/announce/test`, { method: "POST", headers: jsonHeaders,
+      body: JSON.stringify({ text: `${cfg.prefix ? cfg.prefix + " " : ""}Testing. This is ${(cfg.voice || "the voice").replace(/^Microsoft /, "")}.` }) })
+      .then(r => { if (!r.ok) setMsg("Only the admin device can do that."); }).catch(() => setMsg("The companion did not answer."));
+  }
+  if (!cfg) return <p className="sd-hint">{msg || "Loading…"}</p>;
+  const devices = cfg.devices || [];
+  const voices = cfg.voices?.length ? cfg.voices : [cfg.voice];
+  return (<>
+    <label className="settings-check">
+      <input type="checkbox" checked={cfg.enabled} onChange={e => put({ enabled: e.target.checked })} />
+      <span>Say each song as it starts</span>
+    </label>
+    <p className="sd-hint">
+      Spoken by the PC running the companion. To change what is said for a song, right-click it in Edit view and choose
+      “Announcer text…”.
+    </p>
+    <div className="ann-row"><span>Voice</span>
+      <select value={cfg.voice} onChange={e => put({ voice: e.target.value })} aria-label="Announcer voice">
+        {voices.map(v => <option key={v} value={v}>{v}</option>)}
+      </select></div>
+    <div className="ann-row"><span>Output</span>
+      <select value={cfg.device || ""} onChange={e => put({ device: e.target.value })} aria-label="Announcer output">
+        <option value="">Windows default output</option>
+        {cfg.device && !devices.includes(cfg.device) && <option value={cfg.device}>{cfg.device} (not found)</option>}
+        {devices.map(d => <option key={d} value={d}>{d}</option>)}
+      </select></div>
+    <div className="settings-zoom">
+      <span>Speed</span>
+      <input type="range" min="0.6" max="1.6" step="0.05" value={cfg.rate} aria-label="Announcer speed"
+        onChange={e => put({ rate: Number(e.target.value) }, true)} />
+      <span className="settings-zoom-val">{Number(cfg.rate).toFixed(2)}×</span>
+    </div>
+    <div className="settings-zoom">
+      <span>Volume</span>
+      <input type="range" min="0" max="1" step="0.05" value={cfg.volume} aria-label="Announcer volume"
+        onChange={e => put({ volume: Number(e.target.value) }, true)} />
+      <span className="settings-zoom-val">{Math.round(cfg.volume * 100)}%</span>
+    </div>
+    <div className="ann-row"><span>Before the name</span>
+      <input type="text" className="ann-input" value={cfg.prefix || ""} maxLength={80} placeholder="e.g. Up next:" aria-label="Words said before each song"
+        onChange={e => put({ prefix: e.target.value }, true)} /></div>
+    <div className="ann-actions">
+      <button className="aud-open-btn" onClick={test}>Test the voice and output</button>
+      {msg && <span className="sd-hint">{msg}</span>}
+    </div>
+    <p className="sd-hint">
+      The output list is every audio output Windows knows, including each pair on your interface. If you play through an
+      ASIO driver, pick the pair that is free for this.
+    </p>
+  </>);
+}
+
+function AnnounceEditor({ name, entry, onSaved, onClose }) {
+  const [text, setText] = useState(entry?.text || "");
+  const [silent, setSilent] = useState(!!entry?.silent);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const send = body => fetch(`${API}/announce/text`, { method: "PUT", headers: jsonHeaders, body: JSON.stringify({ name, ...body }) })
+    .then(r => (r.ok ? r.json() : Promise.reject()));
+  function save(body) {
+    setBusy(true);
+    send(body).then(t => { onSaved(t); onClose(); }).catch(() => { setBusy(false); setMsg("Could not save (only the admin device can)."); });
+  }
+  function test() {
+    setMsg("");
+    fetch(`${API}/announce/test`, { method: "POST", headers: jsonHeaders, body: JSON.stringify({ text: text.trim() || name }) })
+      .catch(() => setMsg("The companion did not answer."));
+  }
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="new-sl-modal ann-modal" onClick={e => e.stopPropagation()}>
+        <div className="modal-hdr"><span>ANNOUNCER TEXT</span><button className="fm-close" onClick={onClose}>✕</button></div>
+        <div className="modal-body">
+          <div className="ann-region">{name}</div>
+          <p className="sd-hint">What is said when this region plays. It stays with the region, so it is the same in every setlist you use it in.</p>
+          <input className="ann-input wide" autoFocus value={text} disabled={silent} placeholder={`Says: ${name}`} maxLength={300}
+            onChange={e => setText(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") save({ text, silent }); }} aria-label="Announcer text" />
+          <p className="sd-hint">Tip: spell a name how it sounds (for example “Dee Oh Tee Ell”) if the voice gets it wrong.</p>
+          <label className="settings-check">
+            <input type="checkbox" checked={silent} onChange={e => setSilent(e.target.checked)} />
+            <span>Don’t announce this region</span>
+          </label>
+          <div className="ann-actions">
+            <button className="aud-open-btn" onClick={test} disabled={silent}>▶ Test</button>
+            <button className="aud-open-btn" onClick={() => save({ text, silent })} disabled={busy}>Save</button>
+            {(entry?.text || entry?.silent) && <button className="aud-open-btn" onClick={() => save({ text: "", silent: false })} disabled={busy}>Back to the name</button>}
+          </div>
+          {msg && <p className="sd-hint">{msg}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DeviceSettings({ ds, canControl, onAudience, isAdmin }) {
   const { showSettings, closeSettings, sheetPrefs, updateSheetPrefs, listZoom, setListZoom, hotkeys, listeningFor, setListeningFor,
           typeOptions: sheetTypeOptions, canFullscreen, fullscreen, toggleFullscreen, clearHotkey,
           padLayout, setPadLayout, savedPads, savePad, deletePad } = ds;
@@ -1571,6 +1740,10 @@ function DeviceSettings({ ds, canControl, onAudience }) {
               <div className="settings-section-title">AUDIENCE</div>
               <button className="aud-open-btn" onClick={() => { closeSettings(); onAudience(); }}>Audience screen controls</button>
               <p className="sd-hint">Chat, emojis and photos from your Discord channel, shown over your video in OBS.</p>
+              </>)}
+              {isAdmin && (<>
+              <div className="settings-section-title">ANNOUNCER</div>
+              <AnnouncerSettings />
               </>)}
               <div className="settings-section-title">DISPLAY</div>
               <div className="settings-zoom">
@@ -1751,7 +1924,7 @@ function DeviceSettings({ ds, canControl, onAudience }) {
 
 function MobileStageView({
   activeSetlist, setlistItems, playbackItems,
-  currentIndex, currentChildIndex, focusedIndex, focusedSCItemId, focusedNestedItemId,
+  currentIndex, currentChildIndex, currentSubIndex, focusedIndex, focusedSCItemId, focusedNestedItemId,
   isPlaying, position, stageElapsed, stageTotalTime,
   stageCollapsed, toggleStageCollapsed, getLiveItem,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
@@ -1787,7 +1960,7 @@ function MobileStageView({
 
   // The song playing right now: the Pick A Cover choice if one was made, else the item itself.
   const playingLeaf = currentPlayingParent
-    ? (currentChildIndex >= 0 ? currentPlayingParent.children?.[currentChildIndex] : currentPlayingParent)
+    ? (currentChildIndex >= 0 ? targetOf(currentPlayingParent, currentChildIndex, currentSubIndex) : currentPlayingParent)
     : null;
   const playingName = playingLeaf ? (getLiveItem(playingLeaf).name || playingLeaf.name || "") : "";
 
@@ -1833,20 +2006,17 @@ function MobileStageView({
   const stageListRef = useRef(null);
   function revealRow(id) {
     if (!id) return undefined;
-    const parent = setlistItems.find(si => si.isContainer
-      && (si.children || []).some(c => c.id === id || (c.children || []).some(l => l.id === id)));
-    if (parent && stageCollapsed.has(parent.id)) toggleStageCollapsed(parent.id);
-    // after the render that opens the section
+    // sections it sits in (at any depth) that were collapsed are opened first
+    const shut = (findNode(setlistItems, id)?.ancestors || []).filter(a => a.isContainer && stageCollapsed.has(a.id));
+    shut.forEach(a => toggleStageCollapsed(a.id));
+    // after the render that opens them
     const t = setTimeout(() => {
-      // The song you're on goes to the TOP of the list (so it reads: this one, then what's next).
+      // The song you're on goes a QUARTER of the way down the list (so it reads: what just played, this one, then what's next).
       const list = stageListRef.current;
       const row = list?.querySelector(`[data-row-id="${id}"]`);
-      // A song inside a section sits just BELOW the section's header, which sticks to the top of the list —
-      // otherwise the header would cover the song.
-      const hdr = row?.parentElement?.querySelector(":scope > .mstage-sec-hdr");
       // glide there rather than jump (the very first reveal, when the page opens, jumps)
       if (list && row) {
-        const top = list.scrollTop + row.getBoundingClientRect().top - list.getBoundingClientRect().top - (hdr ? hdr.offsetHeight : 0);
+        const top = Math.max(0, list.scrollTop + row.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight * 0.25);
         if (list.scrollTo && list.dataset.revealed) list.scrollTo({ top, behavior: "smooth" });
         else list.scrollTop = top;
         list.dataset.revealed = "1";
@@ -1911,46 +2081,23 @@ function MobileStageView({
   // "Selected" bar — same three focus sources the desktop clock panel reads
   // (a top-level/child leaf, a soundcheck item, or a PAC sub-choice).
   let selName = null, selContainer = null, selPlaying = false;
+  const sectionAround = id => (findNode(setlistItems, id)?.ancestors || []).filter(a => a.isContainer).pop()?.name || null;
   if (focusedIndex >= 0 && playbackItems[focusedIndex]) {
     const item = playbackItems[focusedIndex];
     selName = getLiveItem(item).name || item.name;
     selPlaying = focusedIndex === currentIndex && isPlaying;
-    const parent = setlistItems.find(si => si.isContainer && (si.children || []).some(c => c.id === item.id));
-    if (parent) selContainer = parent.name;
+    selContainer = sectionAround(item.id);
   } else if (focusedSCItemId) {
-    for (const si of setlistItems) {
-      if (si.isContainer && si.isSoundcheck) {
-        const found = (si.children || []).find(c => c.id === focusedSCItemId);
-        if (found) { selName = getLiveItem(found).name || found.name; selContainer = si.name; break; }
-      }
-    }
+    const found = findNode(setlistItems, focusedSCItemId);
+    if (found) { selName = getLiveItem(found.node).name || found.node.name; selContainer = sectionAround(found.node.id); }
   } else if (focusedNestedItemId) {
-    // A PAC (keycommand) folder's leaf can live either inside a container
-    // or as a top-level item on its own — both are tappable in the row
-    // list, so both have to be checked here too.
-    outer: for (const si of setlistItems) {
-      if (si.isContainer) {
-        for (const child of si.children || []) {
-          if (child.isFolder && child.keycommand) {
-            const found = (child.children || []).find(l => l.id === focusedNestedItemId);
-            if (found) {
-              selName = getLiveItem(found).name || found.name;
-              selContainer = si.name;
-              const pbIdx = playbackItems.findIndex(p => p.id === child.id);
-              selPlaying = pbIdx === currentIndex && isPlaying;
-              break outer;
-            }
-          }
-        }
-      } else if (si.isFolder && si.keycommand) {
-        const found = (si.children || []).find(l => l.id === focusedNestedItemId);
-        if (found) {
-          selName = getLiveItem(found).name || found.name;
-          const pbIdx = playbackItems.findIndex(p => p.id === si.id);
-          selPlaying = pbIdx === currentIndex && isPlaying;
-          break outer;
-        }
-      }
+    // A choice of a key command folder (or a song inside a choice that is a section)
+    const found = findNode(setlistItems, focusedNestedItemId);
+    if (found) {
+      selName = getLiveItem(found.node).name || found.node.name;
+      const folder = [...found.ancestors].reverse().find(a => a.isFolder);
+      selContainer = sectionAround(folder ? folder.id : found.node.id);
+      if (folder) selPlaying = playbackItems.findIndex(p => p.id === folder.id) === currentIndex && isPlaying;
     }
   }
 
@@ -1994,18 +2141,23 @@ function MobileStageView({
 
   // Tap-once-to-select, tap-again-to-play — mobile.html's exact row behavior;
   // there's no double-tap gesture to lean on like the desktop mouse UI does.
-  function tapLeaf(pbIdx, item, childIndex, isFocused, focus) {
-    if (isFocused) playItem(item, pbIdx, childIndex);
+  function tapLeaf(pbIdx, item, childIndex, isFocused, focus, folder) {
+    if (isFocused) playItem(folder || item, pbIdx, childIndex);
     else focus();
   }
 
-  function renderRow(item, pbIdx, { sub = false, kcNum = null } = {}) {
+  function renderRow(item, pbIdx, { sub = false, kcNum = null, folder = null } = {}) {
     const live = getLiveItem(item);
-    const isCurrent = item.id === currentPlayingItemId;
+    // a choice of a folder is the one playing when its folder plays it
+    const choicePlaying = sub && !!folder && folder.id === currentPlayingItemId && kcNum === currentChildIndex;
+    const isCurrent = item.id === currentPlayingItemId || choicePlaying;
     const isFocused = item.id === focusedNestedItemId || (!sub && pbIdx === focusedIndex);
+    // a choice that is a section shows the progress of the song it is on
+    const song = choicePlaying && item.isContainer ? getLiveItem(targetOf(folder, kcNum, currentSubIndex) || item) : live;
     const dur = (live.end || 0) - (live.start || 0);
-    const progress = isCurrent && isPlaying && dur > 0
-      ? Math.max(0, Math.min(1, (position - (live.start || 0)) / dur)) : 0;
+    const sdur = (song.end || 0) - (song.start || 0);
+    const progress = isCurrent && isPlaying && sdur > 0
+      ? Math.max(0, Math.min(1, (position - (song.start || 0)) / sdur)) : 0;
     const cls = "mstage-row" + (sub ? " sub" : "")
       + (isCurrent && isFocused ? " sel-play" : isCurrent ? " playing" : isFocused ? " selected" : "");
     return (
@@ -2014,16 +2166,52 @@ function MobileStageView({
           if (sub) { setFocusedNestedItemId(item.id); setFocusedIndex(-1); }
           else { setFocusedIndex(pbIdx); }
           setFocusedSCItemId(null);
-        })}>
+        }, folder)}>
         <span className="mstage-dot" style={{ background: live.color }} />
         <span className="mstage-name">{live.name}</span>
         {item.infiniteLoop && <span className="mstage-flag loop">∞</span>}
+        {item.isContainer && <span className="mstage-flag">▶ {sequence(item).length}</span>}
         {(item.vote || (item.isFolder && item.keycommand)) && <span className="mstage-flag vote">VOTE</span>}
         {sheetsFor(live.name).length > 0 && <span className="mstage-flag sheet">SHEET</span>}
         <span className="mstage-dur">{item.infiniteLoop ? "∞" : dur ? fmt(dur) : ""}</span>
         {progress > 0 && <div className="mstage-prog" style={{ width: `${progress * 100}%` }} />}
       </div>
     );
+  }
+
+  // The list, sections inside sections: a nested section's header is indented by its depth.
+  function renderStage(list, level) {
+    return list.map(node => {
+      if (node.disabled) return null;
+      if (node.isContainer) {
+        const children = node.children || [];
+        if (children.length === 0) return null;
+        const collapsed = stageCollapsed.has(node.id);
+        const playingChild = itemsOf(node).find(c => c.id === currentPlayingItemId);
+        return (
+          <div key={node.id} className={level ? "mstage-nested" : undefined}>
+            <div className={`mstage-sec-hdr${node.isSoundcheck ? " sc" : ""}${level ? " nested" : ""}`}
+              style={level ? { paddingLeft: 10 + level * 12 } : undefined} onClick={() => toggleStageCollapsed(node.id)}>
+              {node.isSoundcheck && <span className="mstage-sc-badge">SC</span>}
+              <span className="mstage-sec-name">{node.name}</span>
+              {playingChild && <span className="mstage-sec-playing">→ {getLiveItem(playingChild).name}</span>}
+              <span className="mstage-sec-toggle">{collapsed ? "▶" : "▼"}</span>
+            </div>
+            {!collapsed && renderStage(children, level + 1)}
+          </div>
+        );
+      }
+      const pbIdx = playbackItems.findIndex(p => p.id === node.id);
+      if (node.isFolder && node.keycommand) {
+        return (
+          <React.Fragment key={node.id}>
+            {renderRow(node, pbIdx)}
+            {(node.children || []).map((leaf, li) => renderRow(leaf, pbIdx, { sub: true, kcNum: li, folder: node }))}
+          </React.Fragment>
+        );
+      }
+      return renderRow(node, pbIdx);
+    });
   }
 
   const clickLevel = clickTrackIdx >= 0 ? trackPeaks[clickTrackIdx] : undefined;
@@ -2049,48 +2237,7 @@ function MobileStageView({
           <div className="mstage-empty">No setlist loaded</div>
         ) : playbackItems.length === 0 ? (
           <div className="mstage-empty">Setlist is empty</div>
-        ) : setlistItems.map(item => {
-          if (item.disabled) return null;
-          if (item.isContainer) {
-            const children = item.children || [];
-            if (children.length === 0) return null;
-            const collapsed = stageCollapsed.has(item.id);
-            const playingChild = children.find(c =>
-              c.id === currentPlayingItemId || (c.children || []).some(l => l.id === currentPlayingItemId));
-            return (
-              <div key={item.id}>
-                <div className={`mstage-sec-hdr${item.isSoundcheck ? " sc" : ""}`} onClick={() => toggleStageCollapsed(item.id)}>
-                  {item.isSoundcheck && <span className="mstage-sc-badge">SC</span>}
-                  <span className="mstage-sec-name">{item.name}</span>
-                  {playingChild && <span className="mstage-sec-playing">→ {getLiveItem(playingChild).name}</span>}
-                  <span className="mstage-sec-toggle">{collapsed ? "▶" : "▼"}</span>
-                </div>
-                {!collapsed && children.map(child => {
-                  const pbIdx = playbackItems.findIndex(p => p.id === child.id);
-                  if (child.isFolder && child.keycommand) {
-                    return (
-                      <React.Fragment key={child.id}>
-                        {renderRow(child, pbIdx)}
-                        {(child.children || []).map((leaf, li) => renderRow(leaf, pbIdx, { sub: true, kcNum: li }))}
-                      </React.Fragment>
-                    );
-                  }
-                  return renderRow(child, pbIdx);
-                })}
-              </div>
-            );
-          }
-          const pbIdx = playbackItems.findIndex(p => p.id === item.id);
-          if (item.isFolder && item.keycommand) {
-            return (
-              <React.Fragment key={item.id}>
-                {renderRow(item, pbIdx)}
-                {(item.children || []).map((leaf, li) => renderRow(leaf, pbIdx, { sub: true, kcNum: li }))}
-              </React.Fragment>
-            );
-          }
-          return renderRow(item, pbIdx);
-        })}
+        ) : renderStage(setlistItems, 0)}
       </div>
 
       {showViewer && (
@@ -2212,21 +2359,7 @@ export default function App() {
 
   // ── Playback items (containers are transparent — children promoted to top level) ──
   // Soundcheck children are included but tagged _isSoundcheck: true
-  const playbackItems = React.useMemo(() => {
-    const result = [];
-    for (const item of setlistItems) {
-      if (item.isContainer) {
-        if (!item.disabled) {
-          for (const child of (item.children || [])) {
-            result.push(item.isSoundcheck ? { ...child, _isSoundcheck: true } : child);
-          }
-        }
-      } else {
-        result.push(item);
-      }
-    }
-    return result;
-  }, [setlistItems]);
+  const playbackItems = React.useMemo(() => playOrder(setlistItems), [setlistItems]);
 
   const playbackItemsRef = useRef([]);
   useEffect(() => { playbackItemsRef.current = playbackItems; }, [playbackItems]);
@@ -2235,6 +2368,7 @@ export default function App() {
   const reaperIsPlayingRef = useRef(false); // always tracks real Reaper state from WS
   const [currentIndex,      setCurrentIndex]      = useState(-1);
   const [currentChildIndex, setCurrentChildIndex] = useState(-1); // -1 = not in a child
+  const [currentSubIndex,   setCurrentSubIndex]   = useState(0);  // when that choice is a section: which of its songs
   const [focusedIndex,      setFocusedIndex]      = useState(-1);
   const [autoAdvance,       setAutoAdvance]        = useState(true);
   const [activeId,          setDragId]             = useState(null);
@@ -2264,6 +2398,10 @@ export default function App() {
   const [showConsole,   setShowConsole]  = useState(false);
   const [showDrawer,    setShowDrawer]   = useState(false);
   const [showSongSearch, setShowSongSearch] = useState(false);
+  const [songMenu, setSongMenu] = useState(null);         // right-click in Edit mode: { x, y, item }
+  const [replaceTarget, setReplaceTarget] = useState(null);   // the item that is getting another region
+  const [announceTexts, setAnnounceTexts] = useState({});      // what the announcer says per region (by name)
+  const [announceTarget, setAnnounceTarget] = useState(null);  // the item whose announcer text is being edited
   // The section highlighted in the editor: regions you add go into it (a new section is highlighted when
   // it's created; clicking a section's header highlights it; selecting any song clears it).
   const [focusedContainerId, setFocusedContainerId] = useState(null);
@@ -2466,6 +2604,7 @@ export default function App() {
         if (idx >= 0) {
           setCurrentIndex(idx);
           setCurrentChildIndex(m.child_index ?? -1);
+          setCurrentSubIndex(m.sub_index ?? 0);
           setFocusedSCItemId(null);
           const childIdx = m.child_index ?? -1;
           if (childIdx >= 0) {
@@ -2616,12 +2755,12 @@ export default function App() {
     regionListRef.current.querySelector(`[data-idx="${highlightedIdx}"]`)?.scrollIntoView({ block:"nearest" });
   }, [highlightedIdx]);
 
-  // Scroll focused setlist item into view
+  // Scroll focused setlist item into view: when it isn't in view, it lands a quarter of the way down the list
   const slListRef = useRef(null);
   useEffect(() => {
     if (!slListRef.current || focusedIndex < 0) return;
     const el = slListRef.current.querySelector(`[data-sli="${focusedIndex}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    if (el) revealInQuarter(el);
   }, [focusedIndex]);
 
   // Scroll stage list current/focused item into view
@@ -2656,54 +2795,19 @@ export default function App() {
   function addToSetlist(region) {
     // A section is highlighted: the region goes into it (at its end).
     const hl = focusedContainerIdRef.current;
-    if (hl && setlistItemsRef.current.some(i => i.id === hl && i.isContainer)) { addToContainer(hl, region); return; }
+    if (hl && findNode(setlistItemsRef.current, hl)?.node.isContainer) { addToContainer(hl, region); return; }
     const newItem = { ...region, id: uid(), region_id: region.id, region_index: region.index };
     pendingFocusIdRef.current = newItem.id;      // …and it becomes the selected song once it's in the list
     const focusedId = focusedIndexRef.current >= 0 ? playbackItemsRef.current[focusedIndexRef.current]?.id : null;
-
     const focusedItem = focusedId ? playbackItemsRef.current.find(i => i.id === focusedId) : null;
 
-    // If focused item is a PAC folder, add as a child of that folder (check before container)
+    // The selected song is a folder: the region becomes one of its choices
     if (focusedItem?.isFolder) {
-      mutateSetlist(items => items.map(item => {
-        if (item.id === focusedItem.id)
-          return { ...item, children: [...(item.children||[]), newItem] };
-        if (item.isContainer)
-          return { ...item, children: (item.children||[]).map(c =>
-            c.id === focusedItem.id ? { ...c, children: [...(c.children||[]), newItem] } : c
-          )};
-        return item;
-      }));
+      mutateSetlist(items => updateNode(items, focusedItem.id, n => ({ ...n, children: [...(n.children || []), newItem] })));
       return;
     }
-
-    // If focused item lives inside a container, add to that container after the focused child
-    const parentContainer = focusedId
-      ? setlistItemsRef.current.find(si => si.isContainer && (si.children||[]).some(c => c.id === focusedId))
-      : null;
-    if (parentContainer) {
-      mutateSetlist(items => items.map(item => {
-        if (item.id !== parentContainer.id) return item;
-        const children = item.children || [];
-        const idx = children.findIndex(c => c.id === focusedId);
-        const next = [...children];
-        next.splice(idx >= 0 ? idx + 1 : next.length, 0, newItem);
-        return { ...item, children: next };
-      }));
-      return;
-    }
-
-    // Default: add at top level after focused item (or at end)
-    mutateSetlist(items => {
-      if (!focusedId) return [...items, newItem];
-      const topIdx = items.findIndex(item =>
-        item.id === focusedId || (item.isContainer && (item.children||[]).some(c => c.id === focusedId))
-      );
-      if (topIdx < 0) return [...items, newItem];
-      const next = [...items];
-      next.splice(topIdx + 1, 0, newItem);
-      return next;
-    });
+    // Otherwise it goes right after the selected song, wherever that is (in a section, or at the top level)
+    mutateSetlist(items => (focusedId && findNode(items, focusedId) ? insertAfter(items, focusedId, newItem) : [...items, newItem]));
   }
 
   function removeFromSetlist(id) {
@@ -2711,27 +2815,12 @@ export default function App() {
       const pbItems = playbackItemsRef.current;
       const pbIdx = pbItems.findIndex(i => i.id === id);
       setCurrentIndex(ci => ci > pbIdx ? ci-1 : ci === pbIdx ? -1 : ci);
-      return items.filter(i => i.id !== id);
+      return removeNode(items, id);
     });
   }
 
   function toggleItemFlag(itemId, flag) {
-    mutateSetlist(items => items.map(item => {
-      // Check inside containers too
-      if (item.isContainer) {
-        return {
-          ...item, children: (item.children || []).map(child => {
-            if (child.id !== itemId) return child;
-            if (flag === 'isFolder') {
-              return child.isFolder
-                ? { ...child, isFolder: false, children: [], selectedChildIdx: 0 }
-                : { ...child, isFolder: true, children: child.children || [], selectedChildIdx: child.selectedChildIdx ?? 0 };
-            }
-            return { ...child, [flag]: !child[flag] };
-          })
-        };
-      }
-      if (item.id !== itemId) return item;
+    mutateSetlist(items => updateNode(items, itemId, item => {
       if (flag === 'isFolder') {
         return item.isFolder
           ? { ...item, isFolder: false, children: [], selectedChildIdx: 0 }
@@ -2743,46 +2832,25 @@ export default function App() {
 
   function toggleFolderCollapsed(itemId) {
     setAllSetlists(prev => prev.map(s => s.id === activeSetlistId
-      ? { ...s, items: (s.items || []).map(i => i.id === itemId ? { ...i, collapsed: !i.collapsed } : i) }
+      ? { ...s, items: updateNode(s.items || [], itemId, i => ({ ...i, collapsed: !i.collapsed })) }
       : s
     ));
   }
 
-  function addChildToFolder(parentIdx) {
+  // The highlighted region becomes one more choice of the folder.
+  function addChildToFolder(folderId) {
     const region = filteredRef.current[highlightedIdxRef.current];
     if (!region) return;
-    // parentIdx is index into playbackItems, find the item in setlistItems
-    const pbItems = playbackItemsRef.current;
-    const parentItem = pbItems[parentIdx];
-    if (!parentItem) return;
-    mutateSetlist(items => items.map(item => {
-      if (item.id === parentItem.id) {
-        const child = { ...region, id: uid(), region_id: region.id, region_index: region.index };
-        return { ...item, children: [...(item.children || []), child] };
-      }
-      return item;
-    }));
+    const child = { ...region, id: uid(), region_id: region.id, region_index: region.index };
+    mutateSetlist(items => updateNode(items, folderId, n => ({ ...n, children: [...(n.children || []), child] })));
   }
 
-  function removeChildFromFolder(parentIdx, childId) {
-    const pbItems = playbackItemsRef.current;
-    const parentItem = pbItems[parentIdx];
-    if (!parentItem) return;
-    mutateSetlist(items => items.map(item => {
-      if (item.id === parentItem.id) {
-        return { ...item, children: (item.children || []).filter(c => c.id !== childId) };
-      }
-      return item;
-    }));
+  function removeChildFromFolder(folderId, childId) {
+    mutateSetlist(items => removeNode(items, childId));
   }
 
-  function setSelectedChild(parentIdx, childIdx) {
-    const pbItems = playbackItemsRef.current;
-    const parentItem = pbItems[parentIdx];
-    if (!parentItem) return;
-    mutateSetlist(items => items.map(item =>
-      item.id === parentItem.id ? { ...item, selectedChildIdx: childIdx } : item
-    ));
+  function setSelectedChild(folderId, childIdx) {
+    mutateSetlist(items => updateNode(items, folderId, n => ({ ...n, selectedChildIdx: childIdx })));
   }
 
   // ── Container functions ────────────────────────────────────────────────────
@@ -2790,20 +2858,25 @@ export default function App() {
     const newItem = { id: uid(), name: "New Section", isContainer: true, collapsed: false, children: [] };
     const hl = focusedContainerIdRef.current;
     mutateSetlist(items => {
-      // a section is highlighted: the new one goes right after it
-      const hi = hl ? items.findIndex(i => i.id === hl && i.isContainer) : -1;
-      if (hi >= 0) { const next = [...items]; next.splice(hi + 1, 0, newItem); return next; }
       const focusedId = focusedIndexRef.current >= 0 ? playbackItemsRef.current[focusedIndexRef.current]?.id : null;
-      if (!focusedId) return [...items, newItem];
-      const topIdx = items.findIndex(item =>
-        item.id === focusedId || (item.isContainer && (item.children||[]).some(c => c.id === focusedId))
-      );
-      if (topIdx < 0) return [...items, newItem];
-      const next = [...items];
-      next.splice(topIdx + 1, 0, newItem);
-      return next;
+      // a section is highlighted: the new one goes right after it; else after the selected song; else at the end
+      const anchor = hl && findNode(items, hl) ? hl : focusedId && findNode(items, focusedId) ? focusedId : null;
+      const found = anchor ? findNode(items, anchor) : null;
+      if (!found) return [...items, newItem];
+      const parentId = found.parent ? found.parent.id : null;
+      return canNest(items, newItem, parentId) ? insertAfter(items, anchor, newItem) : [...items, newItem];
     });
     // highlight it, so the next region you click goes into it
+    setFocusedIndex(-1); setFocusedNestedItemId(null); setFocusedSCItemId(null);
+    setFocusedContainerId(newItem.id);
+  }
+
+  // A new section inside a section, or as one of a folder's choices (up to MAX_NEST deep).
+  function addSectionTo(parentId) {
+    const newItem = { id: uid(), name: "New Section", isContainer: true, collapsed: false, children: [] };
+    mutateSetlist(items => (canNest(items, newItem, parentId)
+      ? insertNode(updateNode(items, parentId, n => ({ ...n, collapsed: false })), parentId, newItem)
+      : items));
     setFocusedIndex(-1); setFocusedNestedItemId(null); setFocusedSCItemId(null);
     setFocusedContainerId(newItem.id);
   }
@@ -2811,16 +2884,14 @@ export default function App() {
   function addToContainer(containerItemId, region) {
     const newItem = { ...region, id: uid(), region_id: region.id, region_index: region.index };
     pendingFocusIdRef.current = newItem.id;
-    mutateSetlist(items => items.map(item => {
-      if (item.id !== containerItemId) return item;
-      const children = item.children || [];
+    mutateSetlist(items => {
+      const found = findNode(items, containerItemId);
+      if (!found) return items;
+      const children = found.node.children || [];
       const focusedId = focusedIndexRef.current >= 0 ? playbackItemsRef.current[focusedIndexRef.current]?.id : null;
       const focusedChildIdx = focusedId ? children.findIndex(c => c.id === focusedId) : -1;
-      if (focusedChildIdx < 0) return { ...item, children: [...children, newItem] };
-      const next = [...children];
-      next.splice(focusedChildIdx + 1, 0, newItem);
-      return { ...item, children: next };
-    }));
+      return insertNode(items, containerItemId, newItem, focusedChildIdx < 0 ? undefined : focusedChildIdx + 1);
+    });
   }
 
   function addFolderToContainer(containerItemId) {
@@ -2832,16 +2903,12 @@ export default function App() {
   }
 
   function removeContainerChild(containerItemId, childId) {
-    mutateSetlist(items => items.map(item =>
-      item.id === containerItemId
-        ? { ...item, children: (item.children||[]).filter(c => c.id !== childId) }
-        : item
-    ));
+    mutateSetlist(items => removeNode(items, childId));
   }
 
   function toggleContainerCollapsed(itemId) {
     setAllSetlists(prev => prev.map(s => s.id === activeSetlistId
-      ? { ...s, items: (s.items||[]).map(i => i.id === itemId ? { ...i, collapsed: !i.collapsed } : i) }
+      ? { ...s, items: updateNode(s.items || [], itemId, i => ({ ...i, collapsed: !i.collapsed })) }
       : s
     ));
   }
@@ -2849,7 +2916,7 @@ export default function App() {
   function toggleContainerSoundcheck(itemId) {
     setAllSetlists(prev => {
       const next = prev.map(s => s.id === activeSetlistId
-        ? { ...s, items: (s.items||[]).map(i => i.id === itemId ? { ...i, isSoundcheck: !i.isSoundcheck } : i) }
+        ? { ...s, items: updateNode(s.items || [], itemId, i => ({ ...i, isSoundcheck: !i.isSoundcheck })) }
         : s
       );
       saveAllSetlistsToDisk(next);
@@ -2860,7 +2927,7 @@ export default function App() {
   function toggleContainerDisabled(itemId) {
     setAllSetlists(prev => {
       const next = prev.map(s => s.id === activeSetlistId
-        ? { ...s, items: (s.items||[]).map(i => i.id === itemId ? { ...i, disabled: !i.disabled } : i) }
+        ? { ...s, items: updateNode(s.items || [], itemId, i => ({ ...i, disabled: !i.disabled })) }
         : s
       );
       saveAllSetlistsToDisk(next);
@@ -2870,13 +2937,13 @@ export default function App() {
 
   function expandAllContainers() {
     setAllSetlists(prev => prev.map(s => s.id === activeSetlistId
-      ? { ...s, items: (s.items||[]).map(i => i.isContainer ? { ...i, collapsed: false } : i) }
+      ? { ...s, items: mapSections(s.items || [], i => ({ ...i, collapsed: false })) }
       : s
     ));
   }
   function collapseAllContainers() {
     setAllSetlists(prev => prev.map(s => s.id === activeSetlistId
-      ? { ...s, items: (s.items||[]).map(i => i.isContainer ? { ...i, collapsed: true } : i) }
+      ? { ...s, items: mapSections(s.items || [], i => ({ ...i, collapsed: true })) }
       : s
     ));
   }
@@ -2896,51 +2963,46 @@ export default function App() {
     });
   }
   function collapseAllStage() {
-    setStageCollapsed(new Set(setlistItems.filter(i => i.isContainer).map(i => i.id)));
+    setStageCollapsed(new Set(sections(setlistItems).map(i => i.id)));
   }
   function expandAllStage() {
     setStageCollapsed(new Set());
   }
 
   function toggleKeycommand(itemId) {
-    mutateSetlist(items => items.map(item => {
-      if (item.id === itemId) {
-        const next = !item.keycommand;
-        return { ...item, keycommand: next, ...(next ? { infiniteLoop: true } : {}) };
-      }
-      // Also check inside containers
-      if (item.isContainer) {
-        return { ...item, children: (item.children||[]).map(c => {
-          if (c.id !== itemId) return c;
-          const next = !c.keycommand;
-          return { ...c, keycommand: next, ...(next ? { infiniteLoop: true } : {}) };
-        })};
-      }
-      return item;
+    mutateSetlist(items => updateNode(items, itemId, item => {
+      const next = !item.keycommand;
+      return { ...item, keycommand: next, ...(next ? { infiniteLoop: true } : {}) };
     }));
   }
 
   function renameItem(itemId, newName) {
-    mutateSetlist(items => items.map(item => {
-      if (item.id === itemId) return { ...item, name: newName };
-      if (item.isContainer) return { ...item, children: (item.children||[]).map(c => c.id === itemId ? { ...c, name: newName } : c) };
-      return item;
-    }));
+    mutateSetlist(items => updateNode(items, itemId, item => ({ ...item, name: newName })));
+  }
+
+  // Right-click in Edit mode: the song (or folder, or choice) gets another region, keeping everything else about it.
+  function replaceRegion(itemId, region) {
+    mutateSetlist(items => updateNode(items, itemId, item => ({
+      ...item, name: region.name, start: region.start, end: region.end, color: region.color,
+      region_id: region.id, region_index: region.index,
+    })));
   }
 
   // ── Playback ───────────────────────────────────────────────────────────────
   // quantize: when something is already playing, the bridge waits for the next quarter
   // note before jumping to this song. Automatic advance at a song's end passes false —
   // that jump is already due on the song's last beat, and waiting could slip past it.
-  async function playItem(item, index, childIndex = -1, updateFocus = true, quantize = true) {
+  async function playItem(item, index, childIndex = -1, updateFocus = true, quantize = true, subIndex = 0) {
     if (!canControl) return; // view-only device — tray revoked Play/Stop
-    const targetItem = childIndex >= 0 ? item.children[childIndex] : item;
+    const targetItem = targetOf(item, childIndex, subIndex);     // (a choice that is a section plays its songs in turn)
+    if (!targetItem) return;
     const live = getLiveItem(targetItem);
     positionConfirmedRef.current = false; // require position to settle before gate can fire
     awaitingFreshPosRef.current = true;
     playTargetRef.current = { start: live.start, end: live.end, at: Date.now() };
     setCurrentIndex(index);
     setCurrentChildIndex(childIndex);
+    setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
     if (updateFocus) {
       if (childIndex >= 0) {
         // PAC leaf played — keep selection on the leaf, not the folder
@@ -2958,7 +3020,7 @@ export default function App() {
     try {
       const r = await fetch(`${API}/play`, {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, quantize }),
+        body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, sub_index: subIndex, quantize, name: live.name }),
       });
       // the vote results region: when it ends, the winning song starts
       if ((await r.json()).results) resultsRef.current = item.id;
@@ -3049,16 +3111,22 @@ export default function App() {
 
   // Same play/pause decision the transport bar's PLAY button makes — pulled
   // out so the Stage-view hotkey can trigger the identical behavior.
+  // True when what is selected is what plays. A choice of a key command folder is selected by its own id, not by the
+  // folder's place in the list, so it counts when it's the choice that is playing.
+  function selectionIsPlaying() {
+    if (!isPlaying || focusedSCItemId) return false;
+    if (focusedIndex >= 0) return focusedIndex === currentIndex;
+    if (!focusedNestedItemId || currentChildIndex < 0) return false;
+    const choice = playbackItems[currentIndex]?.children?.[currentChildIndex];
+    return !!choice && (choice.id === focusedNestedItemId || sequence(choice).some(sg => sg.id === focusedNestedItemId));
+  }
+
   function handleTransportPlayPause() {
-    const selIsPlaying = isPlaying && !focusedSCItemId && focusedIndex === currentIndex;
+    const selIsPlaying = selectionIsPlaying();
     if (selIsPlaying) { pausePlayback(); return; }
     if (focusedSCItemId) {
-      for (const si of setlistItems) {
-        if (si.isContainer && si.isSoundcheck) {
-          const ch = (si.children || []).find(c => c.id === focusedSCItemId);
-          if (ch) { playDirect(ch); return; }
-        }
-      }
+      const found = findNode(setlistItems, focusedSCItemId);
+      if (found) playDirect(found.node);
       return;
     }
     const fi = focusedIndex >= 0 ? focusedIndex : (currentIndex >= 0 ? currentIndex : 0);
@@ -3089,8 +3157,9 @@ export default function App() {
     if (!item) return;
     // Determine active item: child or top-level
     const activeItem = currentChildIndex >= 0 && item.children?.[currentChildIndex]
-      ? item.children[currentChildIndex]
+      ? targetOf(item, currentChildIndex, currentSubIndex)
       : item;
+    if (!activeItem) return;
     const live = getLiveItem(activeItem);
     if (!live) return;
     // Infinite loop fires slightly early to seek before Reaper stops at region end
@@ -3143,14 +3212,17 @@ export default function App() {
       }
       // keycommand folders wait for key press, do nothing here
     } else if (currentChildIndex >= 0) {
-      // Child finished: advance to next top-level item
-      playNext();
+      // A choice that is a section: its next song; otherwise (or after its last) on to the next item
+      const choice = item.children?.[currentChildIndex];
+      if (choice?.isContainer && currentSubIndex + 1 < sequence(choice).length) {
+        playItem(item, currentIndex, currentChildIndex, true, false, currentSubIndex + 1);
+      } else playNext();
     } else if (autoAdvance) {
       playNext();
     } else {
       stopPlayback();
     }
-  }, [position, autoAdvance, isPlaying, currentIndex, currentChildIndex]);
+  }, [position, autoAdvance, isPlaying, currentIndex, currentChildIndex, currentSubIndex]);
 
   // ── Global keyboard nav — works in both edit and stage modes ─────────────
   // Uses a ref so the closure always sees current state
@@ -3190,8 +3262,8 @@ export default function App() {
     const r = getLiveItem(item);
     if (item.isFolder && item.keycommand && (item.children || []).length > 0) {
       const idx = Math.min(item.selectedChildIdx ?? 0, item.children.length - 1);
-      const cr = getLiveItem(item.children[idx]);
-      return (cr.end || 0) - (cr.start || 0);
+      const choice = item.children[idx];
+      return sequence(choice).reduce((sum, song) => { const cr = getLiveItem(song); return sum + (cr.end || 0) - (cr.start || 0); }, 0);
     }
     return (r.end || 0) - (r.start || 0);
   }
@@ -3421,26 +3493,18 @@ export default function App() {
           const scId = focusedSCItemIdRef.current;
           const nestedId = focusedNestedItemIdRef.current;
           if (nestedId) {
-            // Nested item — find parent folder (inside container or top-level) and play with child index
-            outer: for (const slItem of setlistItemsRef.current) {
-              if (slItem.isContainer) {
-                for (const child of (slItem.children || [])) {
-                  if (child.isFolder) {
-                    const cIdx = (child.children || []).findIndex(gc => gc.id === nestedId);
-                    if (cIdx >= 0) {
-                      const pbIdx = playbackItemsRef.current.findIndex(p => p.id === child.id);
-                      if (pbIdx >= 0) playItem(child, pbIdx, cIdx);
-                      break outer;
-                    }
-                  }
-                }
-              } else if (slItem.isFolder) {
-                const cIdx = (slItem.children || []).findIndex(gc => gc.id === nestedId);
-                if (cIdx >= 0) {
-                  const pbIdx = playbackItemsRef.current.findIndex(p => p.id === slItem.id);
-                  if (pbIdx >= 0) playItem(slItem, pbIdx, cIdx);
-                  break outer;
-                }
+            // A choice (or a song inside a choice that is a section): play it from its folder
+            const found = findNode(setlistItemsRef.current, nestedId);
+            if (found) {
+              const chain = [...found.ancestors, found.node];
+              for (let k = chain.length - 2; k >= 0; k--) {
+                if (!chain[k].isFolder) continue;
+                const folder = chain[k], choiceIdx = (folder.children || []).findIndex(c => c.id === chain[k + 1].id);
+                const choice = folder.children[choiceIdx];
+                const sub = choice?.isContainer ? Math.max(0, sequence(choice).findIndex(sg => sg.id === found.node.id)) : 0;
+                const pbIdx = playbackItemsRef.current.findIndex(p => p.id === folder.id);
+                if (pbIdx >= 0 && choiceIdx >= 0) playItem(folder, pbIdx, choiceIdx, true, true, sub);
+                break;
               }
             }
           } else {
@@ -3489,95 +3553,47 @@ export default function App() {
   }, [mode, showFileMenu, showProject, showConsole, showDrawer]);
 
   // ── Drag & drop ────────────────────────────────────────────────────────────
-  function findContainerOfItem(items, itemId) {
-    for (const item of items) {
-      if (item.isContainer && (item.children || []).some(c => c.id === itemId)) return item.id;
-    }
-    return null;
-  }
-
-  // Find the PAC folder that owns a leaf (nested 3 levels deep)
-  // Returns { folderId, containerId } or null
-  function findFolderOfLeaf(items, leafId) {
-    for (const item of items) {
-      if (item.isFolder && (item.children||[]).some(c => c.id === leafId))
-        return { folderId: item.id, containerId: null };
-      if (item.isContainer) {
-        for (const child of (item.children||[])) {
-          if (child.isFolder && (child.children||[]).some(c => c.id === leafId))
-            return { folderId: child.id, containerId: item.id };
-        }
-      }
-    }
-    return null;
+  // What is dragged: a node of the setlist, or a region of the list on the left ("region:ID"). Where it can land:
+  // on another node (it takes that place), on a section's header or the strip under a section / folder's list (it goes
+  // in there), or on the strip at the end of the setlist. Spots that aren't allowed (a section into itself, nesting
+  // deeper than MAX_NEST, a folder into a folder) are skipped, so the drag falls back to plain reordering.
+  function collide(args) {
+    const items = setlistItemsRef.current;
+    const id = String(args.active.id);
+    const dragged = id.startsWith("region:") ? { id: "\0region" } : findNode(items, args.active.id)?.node;
+    const spots = pointerWithin(args).filter(hit => {
+      const m = /^(into|hdr):(.*)$/.exec(String(hit.id));
+      if (!m || !dragged) return false;
+      if (m[2] !== "root" && !canNest(items, dragged, m[2])) return false;
+      if (m[2] === "root" && !canNest(items, dragged, null)) return false;
+      return !(m[1] === "hdr" && findNode(items, dragged.id)?.parent?.id === m[2]);
+    });
+    if (spots.length) return [spots[0]];
+    return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter(c => !/^(into|hdr):/.test(String(c.id))) });
   }
 
   function onDragEnd({ active, over }) {
     setDragId(null);
     if (!over || active.id === over.id) return;
-
-    // PAC leaf reorder (highest priority — check before container/top-level)
-    const activeFolderInfo = findFolderOfLeaf(setlistItems, active.id);
-    const overFolderInfo   = findFolderOfLeaf(setlistItems, over.id);
-    if (activeFolderInfo && overFolderInfo && activeFolderInfo.folderId === overFolderInfo.folderId) {
-      mutateSetlist(items => items.map(item => {
-        if (activeFolderInfo.containerId) {
-          // Folder is inside a container
-          if (item.id !== activeFolderInfo.containerId) return item;
-          return { ...item, children: (item.children||[]).map(child => {
-            if (child.id !== activeFolderInfo.folderId) return child;
-            const leaves = child.children || [];
-            const oi = leaves.findIndex(l => l.id === active.id);
-            const ni = leaves.findIndex(l => l.id === over.id);
-            if (oi < 0 || ni < 0) return child;
-            return { ...child, children: arrayMove(leaves, oi, ni) };
-          })};
-        } else {
-          // Top-level folder
-          if (item.id !== activeFolderInfo.folderId) return item;
-          const leaves = item.children || [];
-          const oi = leaves.findIndex(l => l.id === active.id);
-          const ni = leaves.findIndex(l => l.id === over.id);
-          if (oi < 0 || ni < 0) return item;
-          return { ...item, children: arrayMove(leaves, oi, ni) };
-        }
-      }));
+    if (String(active.id).startsWith("region:")) {
+      const region = active.data.current?.region;
+      if (!region) return;
+      const node = { ...region, id: uid(), region_id: region.id, region_index: region.index };
+      mutateSetlist(items => {
+        const spot = dropSpot(items, node, over.id);
+        if (!spot) return items;
+        pendingFocusIdRef.current = node.id;      // it becomes the selected song, like a region added with the + button
+        return insertNode(items, spot[0], node, spot[1]);
+      });
       return;
     }
-
-    const activeContainerId = findContainerOfItem(setlistItems, active.id);
-    const overContainerId   = findContainerOfItem(setlistItems, over.id);
-
-    if (activeContainerId && activeContainerId === overContainerId) {
-      // Reorder within container
-      mutateSetlist(items => items.map(item => {
-        if (item.id !== activeContainerId) return item;
-        const children = item.children || [];
-        const oi = children.findIndex(c => c.id === active.id);
-        const ni = children.findIndex(c => c.id === over.id);
-        if (oi < 0 || ni < 0) return item;
-        return { ...item, children: arrayMove(children, oi, ni) };
-      }));
-    } else {
-      mutateSetlist(items => {
-        const oi = items.findIndex(i => i.id === active.id);
-        let ni = items.findIndex(i => i.id === over.id);
-        // over.id may be a child inside a container — fall back to that container's index
-        if (ni < 0) ni = items.findIndex(i => i.isContainer && (i.children||[]).some(c => c.id === over.id));
-        if (oi < 0 || ni < 0) return items;
-        const currentId = currentIndex >= 0 ? playbackItemsRef.current[currentIndex]?.id : null;
-        const reordered = arrayMove(items, oi, ni);
-        if (currentId) {
-          const newPbItems = [];
-          for (const item of reordered) {
-            if (item.isContainer) { for (const child of (item.children || [])) newPbItems.push(child); }
-            else newPbItems.push(item);
-          }
-          setCurrentIndex(newPbItems.findIndex(i => i.id === currentId));
-        }
-        return reordered;
-      });
-    }
+    mutateSetlist(items => {
+      const moved = moveNode(items, active.id, over.id);
+      if (!moved) return items;
+      const currentId = currentIndexRef.current >= 0 ? playbackItemsRef.current[currentIndexRef.current]?.id : null;
+      if (currentId) setCurrentIndex(playOrder(moved).findIndex(i => i.id === currentId));
+      return moved;
+    });
   }
 
   // ── Setlist file management ─────────────────────────────────────────────────
@@ -3730,7 +3746,9 @@ export default function App() {
   }
 
   // ── Active drag item ───────────────────────────────────────────────────────
-  const dragItem = activeId ? setlistItems.find(i => i.id === activeId) : null;
+  const dragItem = !activeId ? null
+    : String(activeId).startsWith("region:") ? regions.find(r => "region:" + r.id === activeId)
+    : findNode(setlistItems, activeId)?.node || null;
 
   // ── Stage timing ───────────────────────────────────────────────────────────
   const isPickACover = (item) => !!(item && item.isFolder && item.keycommand);
@@ -3746,7 +3764,7 @@ export default function App() {
           if (item.infiniteLoop || isPickACover(item)) {
             // Pick A Cover: use position within the active child's region
             if (isPickACover(item) && (item.children || []).length > 0) {
-              const activeChild = item.children[currentChildIndex >= 0 ? currentChildIndex : 0];
+              const activeChild = targetOf(item, currentChildIndex >= 0 ? currentChildIndex : 0, currentSubIndex) || item;
               const cr = getLiveItem(activeChild);
               return Math.max(0, position - (cr?.start || 0));
             }
@@ -3903,6 +3921,12 @@ export default function App() {
   useBackClose(showInstructions, () => setShowInstructions(false));
   useBackClose(showWelcome, () => setShowWelcome(false));
   useBackClose(showSongSearch, () => setShowSongSearch(false));
+  useBackClose(!!replaceTarget, () => setReplaceTarget(null));
+  useBackClose(!!announceTarget, () => setAnnounceTarget(null));
+  useEffect(() => {
+    if (!isAdmin) return;
+    fetch(`${API}/announce/texts`).then(r => (r.ok ? r.json() : {})).then(setAnnounceTexts).catch(() => {});
+  }, [isAdmin]);
   useBackClose(!!confirmDlg, () => setConfirmDlg(null));
 
   // Preload every chart page (see sheetPageCache). Songs come in setlist order,
@@ -3957,6 +3981,219 @@ export default function App() {
   // Launch Show: first row of the header next to the logo on a phone; with the other controls on
   // a wide screen (the left column there is only as wide as the logo and the setlist name).
   const reaperState = !wsConnected ? "offline" : !reaperConnected ? "warning" : "live";
+  // ── The setlist tree (Edit view) ───────────────────────────────────────────
+  // Sections hold songs, folders and more sections (up to MAX_NEST deep); a folder's choices are songs or sections.
+  // `ctx` is set inside a choice that is a section: those songs play as part of that choice.
+  const editing = mode === "edit";
+  const dragging = !!activeId && editing;
+  const openSongMenu = (item, e) => setSongMenu({ x: e.clientX, y: e.clientY, item });
+
+  function sectionTime(section) {
+    let t = 0;
+    for (const child of section.children || []) {
+      if (child.isContainer) { if (!child.disabled) t += sectionTime(child); continue; }
+      if (child.infiniteLoop) continue;
+      t += getEffectiveDuration(child);
+    }
+    return t;
+  }
+
+  // What the header of a collapsed section says: the song playing in it, else the selected one.
+  function activeNameFor(section) {
+    const flat = itemsOf(section);
+    const playing = flat.find(c => c.id === currentPlayingItemId);
+    if (playing) {
+      if (playing.isFolder && playing.keycommand && currentChildIndex >= 0) {
+        const leaf = (playing.children || [])[currentChildIndex];
+        return getLiveItem(leaf || playing).name;
+      }
+      return getLiveItem(playing).name;
+    }
+    if (focusedNestedItemId) {
+      for (const c of flat) {
+        if (c.isFolder && c.keycommand) {
+          const leaf = (c.children || []).find(l => l.id === focusedNestedItemId);
+          if (leaf) return getLiveItem(leaf).name;
+        }
+      }
+    }
+    const focused = flat.find(c => c.id === focusedItemId || c.id === focusedSCItemId);
+    return focused ? getLiveItem(focused).name : null;
+  }
+
+  function renderNodes(list, parent, ctx) {
+    return list.map((node, i) => (node.isContainer ? renderSection(node, parent, i, ctx) : renderSong(node, parent, i, ctx)));
+  }
+
+  function renderSection(node, parent, idx, ctx) {
+    const inside = itemsOf(node);
+    const collapsed = !!node.collapsed || !!node.disabled;
+    const folderPb = parent?.isFolder ? playbackItems.findIndex(p => p.id === parent.id) : -1;
+    if (parent?.isFolder) ctx = { folder: parent, folderPb, choiceIdx: idx, choice: node };      // a choice that is a section
+    const choicePlaying = !!(parent?.isFolder && folderPb >= 0 && folderPb === currentIndex && idx === currentChildIndex);
+    const playingInside = inside.some(c => c.id === currentPlayingItemId && isPlaying) || (choicePlaying && isPlaying);
+    const focusedInside = inside.some(c => c.id === focusedItemId || c.id === focusedSCItemId
+      || (c.isFolder && (c.children || []).some(l => l.id === focusedNestedItemId)))
+      || itemsOf({ children: sequence(node) }).some(c => c.id === focusedNestedItemId);
+    const waiting = inside.some(c => c.isFolder && c.keycommand && c.id === currentPlayingItemId && isPlaying && currentChildIndex === -1);
+    const block = (
+      <SortableContainerBlock key={node.id} id={node.id} editMode={editing}
+        className={[node.isSoundcheck ? "soundcheck" : "", playingInside ? "playing-collapsed" : "", focusedInside ? "container-focused" : "",
+          node.disabled ? "disabled-container" : "", parent ? "nested-section" : "", choicePlaying ? "choice-playing" : ""].filter(Boolean).join(" ")}>
+        {({ dragAttrs, dragListeners }) => (<>
+          <ContainerHeader
+            item={node} editMode={editing}
+            onCollapse={toggleContainerCollapsed}
+            onRename={renameItem}
+            onRemove={id => mutateSetlist(items => removeNode(items, id))}
+            onAddChild={id => { const r = filteredRef.current[highlightedIdxRef.current]; if (r) addToContainer(id, r); }}
+            onAddSection={canAddSection(setlistItems, node.id) ? addSectionTo : undefined}
+            onToggleSoundcheck={toggleContainerSoundcheck}
+            onToggleDisabled={toggleContainerDisabled}
+            activeChildName={node.collapsed ? activeNameFor(node) : null}
+            hasPACWaiting={waiting}
+            totalTime={sectionTime(node)}
+            highlighted={node.id === focusedContainerId}
+            onSelectFirst={() => {
+              if (editing) {
+                // Editing: the click highlights the SECTION — regions you add now go into it.
+                setFocusedIndex(-1); setFocusedNestedItemId(null); setFocusedSCItemId(null);
+                setFocusedContainerId(node.id);
+                return;
+              }
+              if (node.isSoundcheck) {
+                const first = inside[0];
+                if (first) { setFocusedSCItemId(first.id); setFocusedIndex(-1); }
+              } else {
+                const first = inside.find(c => playbackItems.some(p => p.id === c.id));
+                if (first) { const i = playbackItems.findIndex(p => p.id === first.id); if (i >= 0) setFocusedIndex(i); }
+              }
+            }}
+            dragAttrs={dragAttrs} dragListeners={dragListeners}
+          />
+          {/* Collapsed: every child as a small chip */}
+          {collapsed && !node.disabled && (node.children || []).length > 0 && (
+            <div className="container-collapsed-chips">
+              {(node.children || []).map(child => {
+                if (child.isFolder && child.keycommand) {
+                  return [
+                    <span key={`${child.id}-lbl`} className={`container-pac-name${child.id === focusedItemId ? ' focused' : ''}`}>
+                      {child.name}{child.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}<span className="chip-badge chip-badge-kc">⌨</span><span className="chip-badge vote-badge">VOTE</span>
+                    </span>,
+                    ...(child.children || []).map((leaf, li) => {
+                      const lr = getLiveItem(leaf);
+                      const isActive = child.id === currentPlayingItemId && li === currentChildIndex;
+                      return <span key={leaf.id} className={`container-pac-chip${isActive ? ' active' : ''}${leaf.id === focusedNestedItemId ? ' focused' : ''}`}>{li + 1} {lr.name}{leaf.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}</span>;
+                    }),
+                  ];
+                }
+                if (child.isContainer) {
+                  return <span key={child.id} className="container-track-chip chip-section">§ {child.name} · {itemsOf(child).length}</span>;
+                }
+                const live = getLiveItem(child);
+                const isActive = child.id === currentPlayingItemId;
+                const isFoc = child.id === focusedItemId || child.id === focusedSCItemId;
+                return <span key={child.id} className={`container-track-chip${isActive ? ' active' : ''}${isFoc ? ' focused' : ''}`}>
+                  {live.name}{child.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}{child.isFolder && !child.keycommand && <span className="chip-badge chip-badge-folder">⊞</span>}
+                </span>;
+              })}
+            </div>
+          )}
+          {!collapsed && (
+            <div className="container-children">
+              <SortableContext items={(node.children || []).map(c => c.id)} strategy={verticalListSortingStrategy}>
+                {renderNodes(node.children || [], node, ctx)}
+              </SortableContext>
+              <DropZone id={"into:" + node.id} label={`Drop here to add to ${node.name}`} dragging={dragging} />
+            </div>
+          )}
+        </>)}
+      </SortableContainerBlock>
+    );
+    // a choice that is a section carries the number that picks it
+    return parent?.isFolder
+      ? <div key={node.id} className="keycommand-child-wrap choice-section">{parent.keycommand && <span className="kc-badge">{idx + 1}</span>}{block}</div>
+      : block;
+  }
+
+  function renderSong(node, parent, idx, ctx) {
+    const pbIdx = playbackItems.findIndex(p => p.id === node.id);
+    const inChoice = !!ctx;                                         // a song of a choice that is a section
+    const sub = inChoice ? Math.max(0, sequence(ctx.choice).findIndex(sg => sg.id === node.id)) : 0;
+    const row = (
+      <SetlistRow item={getLiveItem(node)} index={pbIdx} displayIndex={parent ? idx + 1 : undefined}
+        isCurrent={inChoice ? ctx.folderPb >= 0 && ctx.folderPb === currentIndex && ctx.choiceIdx === currentChildIndex && sub === currentSubIndex
+          : pbIdx >= 0 && pbIdx === currentIndex}
+        isPlaying={isPlaying}
+        isFocused={inChoice ? node.id === focusedNestedItemId : pbIdx >= 0 && pbIdx === focusedIndex}
+        editMode={editing}
+        position={position}
+        onPlay={inChoice ? () => ctx.folderPb >= 0 && playItem(ctx.folder, ctx.folderPb, ctx.choiceIdx, true, true, sub) : playItem}
+        onPause={pausePlayback}
+        onRemove={() => removeFromSetlist(node.id)}
+        onFocus={() => {
+          if (inChoice) { setFocusedNestedItemId(node.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
+          else if (pbIdx >= 0) setFocusedIndex(pbIdx);
+        }}
+        onToggleLoop={id => toggleItemFlag(id, 'infiniteLoop')}
+        onToggleFolder={id => toggleItemFlag(id, 'isFolder')}
+        onToggleCollapsed={toggleFolderCollapsed}
+        onToggleKeycommand={toggleKeycommand}
+        onEditVote={editVote}
+        onReplace={openSongMenu}
+      />
+    );
+    return (
+      <div key={node.id} className={parent ? "container-child-wrap" : undefined} data-sli={!inChoice && pbIdx >= 0 ? pbIdx : undefined}>
+        {row}
+        {node.isFolder && !node.collapsed && !inChoice && (
+          <div className={"folder-children" + (parent ? " container-folder-children" : "")}>
+            <SortableContext items={(node.children || []).map(c => c.id)} strategy={verticalListSortingStrategy}>
+              {(node.children || []).map((child, ci) => (child.isContainer
+                ? renderSection(child, node, ci, ctx)
+                : (
+                  <SortableLeafItem key={child.id} id={child.id} disabled={!editing}>
+                    {(dragAttrs, dragListeners) => (
+                      <div className="keycommand-child-wrap">
+                        {node.keycommand && <span className="kc-badge">{ci + 1}</span>}
+                        <ChildRow
+                          child={getLiveItem(child)}
+                          parentIdx={pbIdx}
+                          childIdx={ci}
+                          isSelected={(node.selectedChildIdx ?? 0) === ci}
+                          isCurrent={pbIdx >= 0 && pbIdx === currentIndex && ci === currentChildIndex}
+                          isPlaying={isPlaying}
+                          editMode={editing}
+                          position={position}
+                          dragAttrs={dragAttrs}
+                          dragListeners={dragListeners}
+                          onEditVote={editVote}
+                          onSelect={() => setSelectedChild(node.id, ci)}
+                          onRemove={() => removeChildFromFolder(node.id, child.id)}
+                          onPlay={() => playItem(node, pbIdx, ci)}
+                          onPause={pausePlayback}
+                          onReplace={openSongMenu}
+                        />
+                      </div>
+                    )}
+                  </SortableLeafItem>
+                )))}
+            </SortableContext>
+            {editing && (
+              <div className="folder-add-row">
+                <button className="folder-add-child-btn" onClick={() => addChildToFolder(node.id)}>+ Add highlighted region as child</button>
+                {canAddSection(setlistItems, node.id) && (
+                  <button className="folder-add-child-btn" onClick={() => addSectionTo(node.id)}>+ Section as a choice</button>
+                )}
+              </div>
+            )}
+            <DropZone id={"into:" + node.id} label={`Drop here to add to ${node.name}`} dragging={dragging} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const reaperLabel = !wsConnected ? "OFFLINE" : !reaperConnected ? "REAPER NOT CONNECTED" : "REAPER CONNECTED";
   const launchButton = isAdmin && (
     <button className="hdr-btn hdr-launch" onClick={launchShow}
@@ -4022,6 +4259,8 @@ export default function App() {
 
       {/* ── Main ── */}
       {mode === "edit" && <div className="edit-shell"><main className="app-main">
+        <DndContext sensors={sensors} collisionDetection={collide}
+          onDragStart={e => setDragId(e.active.id)} onDragEnd={onDragEnd} onDragCancel={() => setDragId(null)}>
 
         {/* ── Regions panel ── */}
         {!narrow && (
@@ -4057,7 +4296,7 @@ export default function App() {
                 <div className="region-list" ref={regionListRef}>
                   {filtered.map((r, i) => (
                     <div key={r.id} data-idx={i}>
-                      <RegionRow key={r.id} region={r} highlighted={i === highlightedIdx} added={r.id === panelFlashId}
+                      <DraggableRegionRow key={r.id} region={r} highlighted={i === highlightedIdx} added={r.id === panelFlashId}
                         onClick={() => { setHighlightIdx(i); addFromPanel(r); }} onAdd={addFromPanel}
                         onPlay={playRegion}
                       />
@@ -4131,274 +4370,11 @@ export default function App() {
               }
             </div>
           ) : (
-            <DndContext sensors={sensors} collisionDetection={closestCenter}
-              onDragStart={e => setDragId(e.active.id)} onDragEnd={onDragEnd}>
+            <>
               <SortableContext items={setlistItems.filter(i => !i.disabled).map(i => i.id)} strategy={verticalListSortingStrategy}>
                 <div className="sl-list" role="listbox" ref={slListRef}>
-                  {setlistItems.filter(i => !i.disabled).map((item, idx) => {
-                    if (item.isContainer) {
-                      const containerPlayingCollapsed = (item.children || []).some(c => c.id === currentPlayingItemId && isPlaying);
-                      const containerFocused = (item.children || []).some(c =>
-                        c.id === focusedItemId || c.id === focusedSCItemId ||
-                        (c.isFolder && (c.children||[]).some(l => l.id === focusedNestedItemId))
-                      );
-                      const hasPACWaiting = (item.children || []).some(c =>
-                        c.isFolder && c.keycommand && c.id === currentPlayingItemId && isPlaying && currentChildIndex === -1
-                      );
-                      return (
-                        <SortableContainerBlock key={item.id} id={item.id} editMode={mode === "edit"} className={[item.isSoundcheck ? "soundcheck" : "", containerPlayingCollapsed ? "playing-collapsed" : "", containerFocused ? "container-focused" : "", item.disabled ? "disabled-container" : ""].filter(Boolean).join(" ")}>
-                          {({ dragAttrs, dragListeners }) => (<>
-                            {(() => {
-                              // Header shows the PLAYING song; chip highlight shows the SELECTED song.
-                              // Priority: currentPlayingItemId (with PAC leaf) > focused fallback
-                              let activeChildName = null;
-                              if (item.collapsed) {
-                                const children = item.children || [];
-                                const playingMatch = children.find(c => c.id === currentPlayingItemId);
-                                if (playingMatch) {
-                                  if (playingMatch.isFolder && playingMatch.keycommand && currentChildIndex >= 0) {
-                                    const leaf = (playingMatch.children || [])[currentChildIndex];
-                                    activeChildName = leaf ? getLiveItem(leaf).name : getLiveItem(playingMatch).name;
-                                  } else {
-                                    activeChildName = getLiveItem(playingMatch).name;
-                                  }
-                                } else {
-                                  // Nothing playing — fall back to focused item
-                                  if (focusedNestedItemId) {
-                                    for (const c of children) {
-                                      if (c.isFolder && c.keycommand) {
-                                        const leafIdx = (c.children || []).findIndex(l => l.id === focusedNestedItemId);
-                                        if (leafIdx >= 0) { activeChildName = getLiveItem(c.children[leafIdx]).name; break; }
-                                      }
-                                    }
-                                  }
-                                  if (!activeChildName) {
-                                    const focusedMatch = children.find(c => c.id === focusedItemId || c.id === focusedSCItemId);
-                                    if (focusedMatch) activeChildName = getLiveItem(focusedMatch).name;
-                                  }
-                                }
-                              }
-                              return (
-                                <>
-                                <ContainerHeader
-                                  item={item} editMode={mode === "edit"}
-                                  onCollapse={toggleContainerCollapsed}
-                                  onRename={renameItem}
-                                  onRemove={id => mutateSetlist(items => items.filter(i => i.id !== id))}
-                                  onAddChild={id => { const r = filteredRef.current[highlightedIdxRef.current]; if(r) addToContainer(id, r); }}
-                                  onToggleSoundcheck={toggleContainerSoundcheck}
-                                  onToggleDisabled={toggleContainerDisabled}
-                                  activeChildName={activeChildName}
-                                  hasPACWaiting={hasPACWaiting}
-                                  totalTime={(() => {
-                                    let t = 0;
-                                    for (const child of item.children || []) {
-                                      if (child.infiniteLoop) continue;
-                                      if (child.isFolder && child.keycommand) {
-                                        // PAC: use selectedChildIdx (default 0)
-                                        const leaves = child.children || [];
-                                        if (leaves.length > 0) {
-                                          const idx = Math.min(child.selectedChildIdx ?? 0, leaves.length - 1);
-                                          const lr = getLiveItem(leaves[idx]);
-                                          t += (lr.end || 0) - (lr.start || 0);
-                                        }
-                                      } else {
-                                        t += getEffectiveDuration(child);
-                                      }
-                                    }
-                                    return t;
-                                  })()}
-                                  highlighted={item.id === focusedContainerId}
-                                  onSelectFirst={() => {
-                                    if (mode === "edit") {
-                                      // Editing: the click highlights the SECTION — regions you add now go into it.
-                                      setFocusedIndex(-1); setFocusedNestedItemId(null); setFocusedSCItemId(null);
-                                      setFocusedContainerId(item.id);
-                                      return;
-                                    }
-                                    if (item.isSoundcheck) {
-                                      const first = (item.children || [])[0];
-                                      if (first) { setFocusedSCItemId(first.id); setFocusedIndex(-1); }
-                                    } else {
-                                      const first = (item.children || []).find(c => playbackItems.some(p => p.id === c.id));
-                                      if (first) { const idx = playbackItems.findIndex(p => p.id === first.id); if (idx >= 0) setFocusedIndex(idx); }
-                                    }
-                                  }}
-                                  dragAttrs={dragAttrs} dragListeners={dragListeners}
-                                />
-                                {/* Collapsed container: show ALL children as small chips */}
-                                {item.collapsed && (item.children || []).length > 0 && (
-                                  <div className="container-collapsed-chips">
-                                    {(item.children || []).map((child) => {
-                                      if (child.isFolder && child.keycommand) {
-                                        const isPACFolderFoc = child.id === focusedItemId;
-                                        return [
-                                          <span key={`${child.id}-lbl`} className={`container-pac-name${isPACFolderFoc ? ' focused' : ''}`}>
-                                            {child.name}{child.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}<span className="chip-badge chip-badge-kc">⌨</span><span className="chip-badge vote-badge">VOTE</span>
-                                          </span>,
-                                          ...(child.children || []).map((leaf, li) => {
-                                            const lr = getLiveItem(leaf);
-                                            const isActive = child.id === currentPlayingItemId && li === currentChildIndex;
-                                            const isFocLeaf = leaf.id === focusedNestedItemId;
-                                            return <span key={leaf.id} className={`container-pac-chip${isActive ? ' active' : ''}${isFocLeaf ? ' focused' : ''}`}>{li + 1} {lr.name}{leaf.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}</span>;
-                                          })
-                                        ];
-                                      }
-                                      const live = getLiveItem(child);
-                                      const isActive = child.id === currentPlayingItemId;
-                                      const isFoc = child.id === focusedItemId || child.id === focusedSCItemId;
-                                      return <span key={child.id} className={`container-track-chip${isActive ? ' active' : ''}${isFoc ? ' focused' : ''}`}>
-                                        {live.name}{child.infiniteLoop && <span className="chip-badge chip-badge-loop">∞</span>}{child.isFolder && !child.keycommand && <span className="chip-badge chip-badge-folder">⊞</span>}
-                                      </span>;
-                                    })}
-                                  </div>
-                                )}
-                                </>
-                              );
-                            })()}
-                            {!item.collapsed && (
-                              <div className="container-children">
-                                <SortableContext items={(item.children || []).map(c => c.id)} strategy={verticalListSortingStrategy}>
-                                {(item.children || []).map((child, childIdx) => {
-                                const playbackIdx = playbackItems.findIndex(p => p.id === child.id);
-                                return (
-                                  <div key={child.id} className="container-child-wrap" data-sli={playbackIdx >= 0 ? playbackIdx : undefined}>
-                                    <SetlistRow item={getLiveItem(child)} index={playbackIdx} displayIndex={childIdx + 1}
-                                      isCurrent={playbackIdx >= 0 && playbackIdx === currentIndex}
-                                      isPlaying={isPlaying}
-                                      isFocused={playbackIdx >= 0 && playbackIdx === focusedIndex}
-                                      editMode={mode === "edit"}
-                                      position={position}
-                                      onPlay={playItem}
-                                      onPause={pausePlayback}
-                                      onRemove={() => removeContainerChild(item.id, child.id)}
-                                      onFocus={() => playbackIdx >= 0 && setFocusedIndex(playbackIdx)}
-                                      onToggleLoop={id => toggleItemFlag(id, 'infiniteLoop')}
-                                      onToggleFolder={id => toggleItemFlag(id, 'isFolder')}
-                                      onToggleCollapsed={toggleFolderCollapsed}
-                                      onToggleKeycommand={toggleKeycommand}
-                                      onEditVote={editVote}
-                                    />
-                                    {child.isFolder && !child.collapsed && (
-                                      <div className="folder-children container-folder-children">
-                                        <SortableContext items={(child.children||[]).map(l => l.id)} strategy={verticalListSortingStrategy}>
-                                        {(child.children || []).map((leaf, leafIdx) => (
-                                          <SortableLeafItem key={leaf.id} id={leaf.id} disabled={mode !== "edit"}>
-                                            {(dragAttrs, dragListeners) => (
-                                              <div className="keycommand-child-wrap">
-                                                {child.keycommand && <span className="kc-badge">{leafIdx + 1}</span>}
-                                                <ChildRow
-                                                  child={getLiveItem(leaf)}
-                                                  parentIdx={playbackIdx}
-                                                  childIdx={leafIdx}
-                                                  isSelected={(child.selectedChildIdx ?? 0) === leafIdx}
-                                                  isCurrent={playbackIdx === currentIndex && leafIdx === currentChildIndex}
-                                                  isPlaying={isPlaying}
-                                                  editMode={mode === "edit"}
-                                                  position={position}
-                                                  dragAttrs={dragAttrs}
-                                                  dragListeners={dragListeners}
-                                                  onEditVote={editVote}
-                                                  onSelect={() => setSelectedChild(playbackIdx, leafIdx)}
-                                                  onRemove={() => {
-                                                    mutateSetlist(items => items.map(i => i.id === item.id
-                                                      ? { ...i, children: (i.children||[]).map(c => c.id === child.id
-                                                          ? { ...c, children: (c.children||[]).filter(l => l.id !== leaf.id) }
-                                                          : c) }
-                                                      : i
-                                                    ));
-                                                  }}
-                                                  onPlay={() => playItem(child, playbackIdx, leafIdx)}
-                                                />
-                                              </div>
-                                            )}
-                                          </SortableLeafItem>
-                                        ))}
-                                        </SortableContext>
-                                        {mode === "edit" && (
-                                          <button className="folder-add-child-btn" onClick={() => {
-                                            const r = filteredRef.current[highlightedIdxRef.current];
-                                            if (!r) return;
-                                            mutateSetlist(items => items.map(i => i.id === item.id
-                                              ? { ...i, children: (i.children||[]).map(c => c.id === child.id
-                                                  ? { ...c, children: [...(c.children||[]), { ...r, id: uid(), region_id: r.id, region_index: r.index }] }
-                                                  : c) }
-                                              : i
-                                            ));
-                                          }}>+ Add highlighted region as child</button>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                                })}
-                                </SortableContext>
-                              </div>
-                            )}
-                          </>)}
-                        </SortableContainerBlock>
-                      );
-                    }
-
-                    // Regular top-level item
-                    const pbIdx = playbackItems.findIndex(p => p.id === item.id);
-                    return (
-                      <div key={item.id} data-sli={pbIdx >= 0 ? pbIdx : idx}>
-                        <SetlistRow item={getLiveItem(item)} index={pbIdx}
-                          isCurrent={pbIdx === currentIndex}
-                          isPlaying={isPlaying}
-                          isFocused={pbIdx === focusedIndex}
-                          editMode={mode === "edit"}
-                          position={position}
-                          onPlay={playItem}
-                          onPause={pausePlayback}
-                          onRemove={removeFromSetlist}
-                          onFocus={() => setFocusedIndex(pbIdx)}
-                          onToggleLoop={id => toggleItemFlag(id, 'infiniteLoop')}
-                          onToggleFolder={id => toggleItemFlag(id, 'isFolder')}
-                          onToggleCollapsed={toggleFolderCollapsed}
-                          onToggleKeycommand={toggleKeycommand}
-                          onEditVote={editVote}
-                        />
-                        {item.isFolder && !item.collapsed && (
-                          <div className="folder-children">
-                            <SortableContext items={(item.children||[]).map(c => c.id)} strategy={verticalListSortingStrategy}>
-                            {(item.children || []).map((child, childIdx) => (
-                              <SortableLeafItem key={child.id} id={child.id} disabled={mode !== "edit"}>
-                                {(dragAttrs, dragListeners) => (
-                                  <div className="keycommand-child-wrap">
-                                    {item.keycommand && <span className="kc-badge">{childIdx + 1}</span>}
-                                    <ChildRow
-                                      child={getLiveItem(child)}
-                                      parentIdx={pbIdx}
-                                      childIdx={childIdx}
-                                      isSelected={(item.selectedChildIdx ?? 0) === childIdx}
-                                      isCurrent={pbIdx === currentIndex && childIdx === currentChildIndex}
-                                      isPlaying={isPlaying}
-                                      editMode={mode === "edit"}
-                                      position={position}
-                                      dragAttrs={dragAttrs}
-                                      dragListeners={dragListeners}
-                                      onEditVote={editVote}
-                                      onSelect={() => setSelectedChild(pbIdx, childIdx)}
-                                      onRemove={() => removeChildFromFolder(pbIdx, child.id)}
-                                      onPlay={() => playItem(item, pbIdx, childIdx)}
-                                    />
-                                  </div>
-                                )}
-                              </SortableLeafItem>
-                            ))}
-                            </SortableContext>
-                            {mode === "edit" && (
-                              <button className="folder-add-child-btn" onClick={() => addChildToFolder(pbIdx)}>
-                                + Add highlighted region as child
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {renderNodes(setlistItems.filter(i => !i.disabled), null, null)}
+                  <DropZone id="into:root" label="Drop here to put it at the end of the setlist" dragging={dragging} />
                 </div>
               </SortableContext>
               {mode === "edit" && setlistItems.some(i => i.disabled) && (
@@ -4416,7 +4392,7 @@ export default function App() {
                         editMode={true}
                         onCollapse={() => {}}
                         onRename={renameItem}
-                        onRemove={id => mutateSetlist(items => items.filter(i => i.id !== id))}
+                        onRemove={id => mutateSetlist(items => removeNode(items, id))}
                         onAddChild={() => {}}
                         onToggleSoundcheck={toggleContainerSoundcheck}
                         onToggleDisabled={toggleContainerDisabled}
@@ -4439,9 +4415,10 @@ export default function App() {
                   </div>
                 )}
               </DragOverlay>
-            </DndContext>
+            </>
           )}
         </section>
+        </DndContext>
       </main>
         <aside className="vu-panel">
           <ClickFlash level={clickTrackIdx >= 0 ? trackPeaks[clickTrackIdx] : undefined} />
@@ -4457,7 +4434,7 @@ export default function App() {
       {mode === "stage" && (
         <MobileStageView
           activeSetlist={activeSetlist} setlistItems={setlistItems} playbackItems={playbackItems}
-          currentIndex={currentIndex} currentChildIndex={currentChildIndex}
+          currentIndex={currentIndex} currentChildIndex={currentChildIndex} currentSubIndex={currentSubIndex}
           focusedIndex={focusedIndex} focusedSCItemId={focusedSCItemId} focusedNestedItemId={focusedNestedItemId}
           isPlaying={isPlaying} position={position} stageElapsed={stageElapsed} stageTotalTime={stageTotalTime}
           stageCollapsed={stageCollapsed} toggleStageCollapsed={toggleStageCollapsed} getLiveItem={getLiveItem}
@@ -4528,7 +4505,7 @@ export default function App() {
           </div>
           <div className="t-center t-mid">
             {(() => {
-              const selIsPlaying = isPlaying && !focusedSCItemId && focusedIndex === currentIndex;
+              const selIsPlaying = selectionIsPlaying();
               return (
                 <button className={`t-btn t-play${selIsPlaying ? " on" : ""}`}
                   onClick={handleTransportPlayPause}
@@ -4571,7 +4548,7 @@ export default function App() {
         </span>
         <button className="mstage-settings-btn" onClick={() => ds.setShowSettings(true)} title="Settings">⚙</button>
       </div>
-      <DeviceSettings ds={ds} canControl={canControl} onAudience={isAdmin ? () => setShowAudience(true) : undefined} />
+      <DeviceSettings ds={ds} canControl={canControl} isAdmin={isAdmin} onAudience={isAdmin ? () => setShowAudience(true) : undefined} />
       {voteItem && (
         <VoteEditor item={voteItem} songNames={[...new Set(regions.map(r => r.name))]}
           onSave={saveVote} onRemove={() => saveVote(null)} onClose={() => setVoteItem(null)} />
@@ -4631,6 +4608,29 @@ export default function App() {
       {showSongSearch && (
         <SongSearch regions={regions} recentNames={recentSongs}
           onChoose={chooseSong} onClose={() => setShowSongSearch(false)} />
+      )}
+
+      {songMenu && (
+        <div className="ctx-backdrop" onClick={() => setSongMenu(null)} onContextMenu={e => { e.preventDefault(); setSongMenu(null); }}>
+          <div className="ctx-menu" style={{ left: Math.min(songMenu.x, window.innerWidth - 230), top: Math.min(songMenu.y, window.innerHeight - 100) }}
+            onClick={e => e.stopPropagation()}>
+            <div className="ctx-title">{songMenu.item.name}</div>
+            <button className="ctx-item" onClick={() => { setReplaceTarget(songMenu.item); setSongMenu(null); }}>Replace region…</button>
+            <button className="ctx-item" onClick={() => { setAnnounceTarget(songMenu.item); setSongMenu(null); }}>
+              Announcer text…{(() => { const e = announceTexts[annKey(getLiveItem(songMenu.item).name)]; return e ? (e.silent ? " (silent)" : " ✓") : ""; })()}
+            </button>
+          </div>
+        </div>
+      )}
+      {announceTarget && (() => {
+        const nm = getLiveItem(announceTarget).name || announceTarget.name;
+        return <AnnounceEditor name={nm} entry={announceTexts[annKey(nm)]} onSaved={setAnnounceTexts} onClose={() => setAnnounceTarget(null)} />;
+      })()}
+      {replaceTarget && (
+        <SongSearch regions={regions} recentNames={[]} all title="REPLACE REGION"
+          hint={`Pick the region that replaces "${replaceTarget.name}". Its loop, key command, vote and choices stay as they are.`}
+          onChoose={r => { replaceRegion(replaceTarget.id, r); setReplaceTarget(null); }}
+          onClose={() => setReplaceTarget(null)} />
       )}
 
       {confirmDlg && (

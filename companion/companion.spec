@@ -25,6 +25,10 @@ datas += collect_data_files('fastapi')
 binaries += collect_dynamic_libs('pypdfium2_raw')
 datas += collect_data_files('pypdfium2_raw') + collect_data_files('pypdfium2')
 
+# Announcer (announcer.py): PortAudio for sounddevice, which plays the voice out of the chosen output.
+datas += collect_data_files('_sounddevice_data')
+hiddenimports += ['sounddevice', '_cffi_backend']
+
 # Built React frontend (run `npm run build` in ../frontend first, then copy
 # frontend/build here as static/ — see the project's build-order notes).
 datas += [('static', 'static')]

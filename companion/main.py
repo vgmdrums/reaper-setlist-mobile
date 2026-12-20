@@ -25,12 +25,13 @@ from typing import Dict, List, Optional
 import pairing
 import sheets
 import audience
+import announcer
 import video_window
 
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.8.0"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -337,6 +338,8 @@ class PlayRequest(BaseModel):
     region_id: str; start: float; end: float
     item_id: Optional[str] = None
     child_index: Optional[int] = None
+    sub_index: Optional[int] = None      # a choice that is a section: which of its songs
+    name: Optional[str] = None           # the song's name as the app shows it (the announcer's fallback)
     quantize: bool = True   # change song on the next quarter note when something is playing
 
 class SeekRequest(BaseModel):
@@ -446,12 +449,17 @@ async def play(req: PlayRequest):
     if bridge_connected():
         send_command(pos=req.start, action=1007, quantize=req.quantize)
     results = False          # the results region: every device then asks for the winner as it ends
+    if req.item_id:          # a setlist song starts: the announcer says it
+        try:
+            announcer.announce_song(_region_name(req.start, req.end) or req.name or "")
+        except Exception as e:
+            print(f"[announcer] {e}")
     if req.item_id:          # a setlist song marked as an audience vote posts it as it starts
         results = audience.song_started(get_setlists_path(), req.item_id, req.child_index, req.start, req.end,
                                         _region_name(req.start, req.end))
     msg = {"type": "playback_state", "is_playing": True,
            "region_id": req.region_id, "position": req.start,
-           "item_id": req.item_id, "child_index": req.child_index, "results": results}
+           "item_id": req.item_id, "child_index": req.child_index, "sub_index": req.sub_index or 0, "results": results}
     _last_playback = msg
     await manager.broadcast(msg)
     return {"status": "playing", "results": results}
@@ -465,6 +473,48 @@ def _region_name(start: float, end: float) -> str:
     state = read_bridge_state() if bridge_connected() else {}
     return next((r.get("name") or "" for r in state.get("regions", [])
                  if abs(r.get("start", -1) - start) < 0.05 and abs(r.get("end", -1) - end) < 0.05), "")
+
+# ── Announcer: the song's name said aloud in a Windows voice (announcer.py) ──
+class AnnounceConfig(BaseModel):
+    enabled: Optional[bool] = None
+    voice: Optional[str] = None
+    rate: Optional[float] = None
+    volume: Optional[float] = None
+    prefix: Optional[str] = None
+    device: Optional[str] = None
+
+class AnnounceText(BaseModel):
+    name: str
+    text: str = ""
+    silent: bool = False
+
+class AnnounceTest(BaseModel):
+    text: Optional[str] = None
+    name: Optional[str] = None
+
+@api.get("/announce/config")
+async def announce_config():
+    return {**announcer.get_config(), **(await asyncio.to_thread(announcer.devices_and_voices))}
+
+@api.put("/announce/config", dependencies=[Depends(require_admin)])
+async def announce_set_config(req: AnnounceConfig):
+    return announcer.set_config(req.model_dump())
+
+@api.get("/announce/texts")
+async def announce_texts():
+    return announcer.get_texts()
+
+@api.put("/announce/text", dependencies=[Depends(require_admin)])
+async def announce_set_text(req: AnnounceText):
+    return announcer.set_text(req.name, req.text, req.silent)
+
+@api.post("/announce/test", dependencies=[Depends(require_admin)])
+async def announce_test(req: AnnounceTest):
+    """Say something now (even while the announcer is switched off) so the voice and output can be checked."""
+    cfg = announcer.get_config()
+    text = (req.text or "").strip() or announcer.what_to_say(req.name or "", cfg) or "Testing the announcer"
+    announcer.speak(text, cfg)
+    return {"status": "speaking", "text": text}
 
 @api.get("/results-winner", dependencies=[Depends(require_transport_control)])
 async def results_winner(item_id: str):

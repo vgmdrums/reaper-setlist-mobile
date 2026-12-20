@@ -82,12 +82,12 @@ def ballot(text: str) -> int:
 
 
 def play_order(items) -> list:
-    """The setlist as it plays: sections opened up, switched-off sections left out."""
+    """The setlist as it plays: sections opened up (sections can be inside sections), switched-off sections left out."""
     out = []
     for item in items or []:
         if item.get("isContainer"):
             if not item.get("disabled"):
-                out.extend(item.get("children") or [])
+                out.extend(play_order(item.get("children")))
         else:
             out.append(item)
     return out
