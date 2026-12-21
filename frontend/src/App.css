@@ -2318,3 +2318,6 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .relink-name { font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
 .relink-folder { font-size:11px; opacity:.6; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
 .modal-confirm:disabled { opacity:.4; cursor:default; }
+
+/* sub-choices: the choices of a folder inside a choice */
+.mstage-subnum { min-width: 18px; text-align: center; font-weight: 700; opacity: .75; margin-right: 4px; }

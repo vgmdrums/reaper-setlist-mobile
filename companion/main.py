@@ -31,7 +31,7 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.4"
+APP_VERSION = "1.8.5"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -351,6 +351,7 @@ class PlayRequest(BaseModel):
     item_id: Optional[str] = None
     child_index: Optional[int] = None
     sub_index: Optional[int] = None      # a choice that is a section: which of its songs
+    sub_choice: Optional[int] = None     # ...and when that song is a folder: which of its choices (sub-choices)
     name: Optional[str] = None           # the song's name as the app shows it (the announcer's fallback)
     quantize: bool = True   # change song on the next quarter note when something is playing
 
@@ -471,7 +472,7 @@ async def play(req: PlayRequest):
                                         _region_name(req.start, req.end))
     msg = {"type": "playback_state", "is_playing": True,
            "region_id": req.region_id, "position": req.start,
-           "item_id": req.item_id, "child_index": req.child_index, "sub_index": req.sub_index or 0, "results": results}
+           "item_id": req.item_id, "child_index": req.child_index, "sub_index": req.sub_index or 0, "sub_choice": -1 if req.sub_choice is None else req.sub_choice, "results": results}
     _last_playback = msg
     await manager.broadcast(msg)
     return {"status": "playing", "results": results}

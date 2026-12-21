@@ -56,6 +56,14 @@ export function isInside(node, id) {
   return !!node && (node.children || []).some(c => c.id === id || isInside(c, id));
 }
 
+// Is `node` (or anything in it) a folder that holds a section?
+export function folderHoldsSection(node) {
+  if (!node) return false;
+  const kids = node.children || [];
+  if (node.isFolder && kids.some(c => c.isContainer)) return true;
+  return kids.some(folderHoldsSection);
+}
+
 // How many levels of sections / folders a node is (a song: 0; an empty section: 1; a section holding a section: 2...).
 export function branchDepth(node) {
   if (!isBranch(node)) return 0;
@@ -77,6 +85,10 @@ export function canNest(items, node, parentId) {
   if (!parent || !isBranch(parent.node)) return false;
   if (node.id === parentId || isInside(node, parentId)) return false;     // not into itself
   if (parent.node.isFolder && node.isFolder) return false;                 // a folder's choices are songs or sections
+  // A folder inside another folder's choice (its sub-choices) offers songs only: no sections in it.
+  const inFolder = [...parent.ancestors, parent.node].some(a => a.isFolder);
+  if (parent.node.isFolder && parent.ancestors.some(a => a.isFolder) && node.isContainer) return false;
+  if (inFolder && folderHoldsSection(node)) return false;
   return parent.ancestors.length + 1 + branchDepth(node) <= MAX_NEST;      // sections / folders nest at most MAX_NEST deep
 }
 
@@ -108,13 +120,16 @@ export function sequence(node) {
 
 // The song that is playing: `item` itself, or its choice number `childIdx` (and, when that choice is a section,
 // the song number `subIdx` of it).
-export function targetOf(item, childIdx, subIdx = 0) {
+export function targetOf(item, childIdx, subIdx = 0, subChild = -1) {
   if (!item || childIdx === undefined || childIdx < 0) return item;
   const choice = (item.children || [])[childIdx];
   if (!choice) return item;
   if (!choice.isContainer) return choice;
   const songs = sequence(choice);
-  return songs[Math.min(Math.max(0, subIdx || 0), songs.length - 1)] || null;
+  const at = songs[Math.min(Math.max(0, subIdx || 0), songs.length - 1)] || null;
+  // a folder inside the choice has choices of its own (sub-choices): the one picked, or the folder itself (waiting)
+  if (at && at.isFolder && subChild >= 0) return (at.children || [])[subChild] || at;
+  return at;
 }
 
 // Every song and folder in a section, at any depth (not the folders' choices).

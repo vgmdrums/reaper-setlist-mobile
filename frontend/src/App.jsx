@@ -1112,11 +1112,26 @@ function locateChoice(items, id) {
   for (let k = chain.length - 2; k >= 0; k--) {
     if (!chain[k].isFolder) continue;
     const folder = chain[k], choice = chain[k + 1];
+    // a folder that sits inside another folder's choice: its choices are SUB-choices of that outer folder
+    if (chain.slice(0, k).some(a => a.isFolder)) {
+      const up = locateChoice(items, folder.id);
+      if (up) return { ...up, subChild: Math.max(0, (folder.children || []).findIndex(c => c.id === choice.id)), whole: false };
+    }
     const choiceIdx = (folder.children || []).findIndex(c => c.id === choice.id);
     const sub = choice.isContainer && id !== choice.id ? Math.max(0, sequence(choice).findIndex(sg => sg.id === id)) : 0;
-    return { folder, choice, choiceIdx, sub, whole: choice.id === id };
+    return { folder, choice, choiceIdx, sub, whole: choice.id === id, subChild: -1 };
   }
   return null;
+}
+
+// The folder the playing choice is on right now (a folder inside a choice that is a section), else null.
+function nestedFolderOf(item, childIdx, subIdx) {
+  if (!item || !item.isFolder || childIdx < 0) return null;
+  const choice = (item.children || [])[childIdx];
+  if (!choice || !choice.isContainer) return null;
+  const seq = sequence(choice);
+  const at = seq[Math.min(Math.max(0, subIdx || 0), seq.length - 1)];
+  return at && at.isFolder ? at : null;
 }
 
 // The nearest ancestor that scrolls.
@@ -2036,7 +2051,7 @@ function DeviceSettings({ ds, canControl, onAudience, isAdmin }) {
 
 function MobileStageView({
   activeSetlist, setlistItems, playbackItems,
-  currentIndex, currentChildIndex, currentSubIndex, focusedIndex, focusedSCItemId, focusedNestedItemId,
+  currentIndex, currentChildIndex, currentSubIndex, currentSubChild, focusedIndex, focusedSCItemId, focusedNestedItemId,
   isPlaying, position, stageElapsed, stageTotalTime,
   stageCollapsed, toggleStageCollapsed, getLiveItem,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
@@ -2069,10 +2084,19 @@ function MobileStageView({
   // no child has been picked yet — matches mobile.html's renderPACPanel().
   const showPacPanel = !!(currentPlayingParent?.isFolder && currentPlayingParent?.keycommand
     && isPlaying && currentChildIndex === -1);
+  // ...or a key command folder INSIDE the playing choice has been reached and waits for its own pick (sub-choices)
+  const nestedWait = (() => {
+    if (!isPlaying || currentChildIndex < 0 || currentSubChild !== -1) return null;
+    const f = nestedFolderOf(currentPlayingParent, currentChildIndex, currentSubIndex);
+    return f && f.keycommand && (f.children || []).length > 0 ? f : null;
+  })();
+  const padFolder = showPacPanel ? currentPlayingParent : nestedWait;
+  const padPick = li => (showPacPanel ? playItem(currentPlayingParent, currentIndex, li)
+    : playItem(currentPlayingParent, currentIndex, currentChildIndex, true, true, currentSubIndex, li));
 
   // The song playing right now: the Pick A Cover choice if one was made, else the item itself.
   const playingLeaf = currentPlayingParent
-    ? (currentChildIndex >= 0 ? targetOf(currentPlayingParent, currentChildIndex, currentSubIndex) : currentPlayingParent)
+    ? (currentChildIndex >= 0 ? targetOf(currentPlayingParent, currentChildIndex, currentSubIndex, currentSubChild) : currentPlayingParent)
     : null;
   const playingName = playingLeaf ? (getLiveItem(playingLeaf).name || playingLeaf.name || "") : "";
 
@@ -2180,14 +2204,12 @@ function MobileStageView({
       else if (action === "prev") onPrev();
       else if (action.startsWith("pac")) {
         const idx = parseInt(action.slice(3), 10) - 1;
-        if (showPacPanel && currentPlayingParent?.children?.[idx]) {
-          playItem(currentPlayingParent, currentIndex, idx);
-        }
+        if (padFolder?.children?.[idx]) padPick(idx);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hotkeys, listeningFor, canControl, showPacPanel, currentPlayingParent, currentIndex,
+  }, [hotkeys, listeningFor, canControl, padFolder, currentSubChild, currentSubIndex, currentChildIndex, currentPlayingParent, currentIndex,
       onPlayPause, onStop, onNext, onPrev, playItem]);
 
   // "Selected" bar — same three focus sources the desktop clock panel reads
@@ -2211,7 +2233,7 @@ function MobileStageView({
       selContainer = !at ? sectionAround(found.node.id)
         : at.choice.isContainer && !at.whole ? at.choice.name : sectionAround(at.folder.id);
       if (at) selPlaying = isPlaying && playbackItems[currentIndex]?.id === at.folder.id && at.choiceIdx === currentChildIndex
-        && (at.whole || at.sub === currentSubIndex);
+        && (at.whole || (at.sub === currentSubIndex && (at.subChild ?? -1) === currentSubChild));
     }
   }
 
@@ -2275,7 +2297,7 @@ function MobileStageView({
     const choicePlaying = sub && !!folder && folder.id === currentPlayingItemId && kcNum === currentChildIndex;
     // a song inside a choice that is a section
     const songPlaying = !!inChoice && inChoice.folder.id === currentPlayingItemId && inChoice.choiceIdx === currentChildIndex
-      && inChoice.sub === currentSubIndex;
+      && inChoice.sub === currentSubIndex && (inChoice.subChild ?? -1) === currentSubChild;
     const isCurrent = item.id === currentPlayingItemId || choicePlaying || songPlaying;
     const isFocused = item.id === focusedNestedItemId || (!sub && !inChoice && pbIdx === focusedIndex);
     // a choice that is a section shows the progress of the song it is on
@@ -2286,7 +2308,7 @@ function MobileStageView({
       ? Math.max(0, Math.min(1, (position - (song.start || 0)) / sdur)) : 0;
     const tap = inChoice
       ? () => {
-          if (isFocused) playItem(inChoice.folder, inChoice.pbIdx, inChoice.choiceIdx, true, true, inChoice.sub);
+          if (isFocused) playItem(inChoice.folder, inChoice.pbIdx, inChoice.choiceIdx, true, true, inChoice.sub, inChoice.subChild ?? -1);
           else { setFocusedNestedItemId(item.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
         }
       : () => tapLeaf(pbIdx, item, sub ? kcNum : -1, isFocused, () => {
@@ -2299,10 +2321,12 @@ function MobileStageView({
     return (
       <div key={item.id} data-row-id={item.id} className={cls} onClick={tap}>
         <span className="mstage-dot" style={{ background: live.color }} />
+        {inChoice && inChoice.subChild >= 0 && <span className="mstage-subnum">{inChoice.subChild + 1}</span>}
         <span className="mstage-name">{live.name}</span>
         {item.infiniteLoop && <span className="mstage-flag loop">∞</span>}
         {item.isContainer && <span className="mstage-flag">▶ {sequence(item).length}</span>}
-        {(item.vote || (item.isFolder && item.keycommand)) && <span className="mstage-flag vote">VOTE</span>}
+        {!inChoice && (item.vote || (item.isFolder && item.keycommand)) && <span className="mstage-flag vote">VOTE</span>}
+        {inChoice && item.isFolder && item.keycommand && <span className="mstage-flag">⌨ {(item.children || []).length}</span>}
         {sheetsFor(live.name).length > 0 && <span className="mstage-flag sheet">SHEET</span>}
         <span className="mstage-dur">{item.infiniteLoop ? "∞" : dur ? fmt(dur) : ""}</span>
         {progress > 0 && <div className="mstage-prog" style={{ width: `${progress * 100}%` }} />}
@@ -2337,7 +2361,19 @@ function MobileStageView({
       const inside = list => list.map(n => {
         if (n.isContainer) return n.disabled ? null : sectionBlock(n, 1, () => inside(n.children || []));
         const sub = songs.findIndex(sg => sg.id === n.id);
-        return renderRow(n, pbIdx, { inChoice: { folder, pbIdx, choiceIdx: ci, sub } });
+        const where = { folder, pbIdx, choiceIdx: ci, sub, subChild: -1 };
+        if (n.isFolder && (n.children || []).length) {
+          // a folder inside the choice: the folder, then ITS choices (sub-choices), each one pickable
+          return (
+            <React.Fragment key={n.id}>
+              {renderRow(n, pbIdx, { inChoice: where })}
+              <div className="mstage-choice-songs">
+                {(n.children || []).map((c, k) => renderRow(c, pbIdx, { inChoice: { ...where, subChild: k } }))}
+              </div>
+            </React.Fragment>
+          );
+        }
+        return renderRow(n, pbIdx, { inChoice: where });
       });
       return (
         <React.Fragment key={choice.id}>
@@ -2402,12 +2438,12 @@ function MobileStageView({
       )}
       </div>
 
-      {showPacPanel && (() => {
-        const leaves = currentPlayingParent.children || [];
+      {padFolder && (() => {
+        const leaves = padFolder.children || [];
         const { slots } = padSlots(leaves.length, padLayout);
         return (
           <div className="mstage-pac">
-            <div className="mstage-pac-hdr">⌨ SELECT SONG</div>
+            <div className="mstage-pac-hdr">⌨ SELECT SONG{nestedWait ? ` · ${getLiveItem(nestedWait).name}` : ""}</div>
             <div className={`mstage-pac-keys${padLayout.square ? " sq" : ""}`} style={padStyle(padLayout)}>
               {slots.map((li, k) => {
                 if (li == null) return <div key={`empty${k}`} className="mstage-pac-key empty" aria-hidden="true" />;
@@ -2415,7 +2451,7 @@ function MobileStageView({
                 const lr = getLiveItem(leaf);
                 return (
                   <button key={leaf.id} className="mstage-pac-key"
-                    onClick={() => playItem(currentPlayingParent, currentIndex, li)}>
+                    onClick={() => padPick(li)}>
                     <span className="mstage-pac-num">{li + 1}</span>
                     <span className="mstage-pac-name">{lr.name}</span>
                     {leaf.isContainer && <span className="mstage-pac-songs">{sequence(leaf).map(sg => getLiveItem(sg).name).join(" · ")}</span>}
@@ -2524,11 +2560,15 @@ export default function App() {
   const [currentIndex,      setCurrentIndex]      = useState(-1);
   const [currentChildIndex, setCurrentChildIndex] = useState(-1); // -1 = not in a child
   const [currentSubIndex,   setCurrentSubIndex]   = useState(0);  // when that choice is a section: which of its songs
+  const [currentSubChild,   setCurrentSubChild]   = useState(-1); // ...and when that song is a folder: which of ITS choices (-1: waiting on the folder)
   const [focusedIndex,      setFocusedIndex]      = useState(-1);
   const [autoAdvance,       setAutoAdvance]        = useState(true);
   const [activeId,          setDragId]             = useState(null);
   const currentChildIndexRef = useRef(-1);
   useEffect(() => { currentChildIndexRef.current = currentChildIndex; }, [currentChildIndex]);
+  const currentSubIndexRef = useRef(0), currentSubChildRef = useRef(-1);
+  useEffect(() => { currentSubIndexRef.current = currentSubIndex; }, [currentSubIndex]);
+  useEffect(() => { currentSubChildRef.current = currentSubChild; }, [currentSubChild]);
 
   // Focused soundcheck item (by ID — soundcheck items aren't in playbackItems)
   const [focusedSCItemId, setFocusedSCItemId] = useState(null);
@@ -2762,13 +2802,14 @@ export default function App() {
           setCurrentIndex(idx);
           setCurrentChildIndex(m.child_index ?? -1);
           setCurrentSubIndex(m.sub_index ?? 0);
+          setCurrentSubChild(m.sub_choice ?? -1);
           setFocusedSCItemId(null);
           const childIdx = m.child_index ?? -1;
           if (childIdx >= 0) {
             // Playing a PAC child — move focus to the leaf, not the folder
             const parentItem = playbackItemsRef.current[idx];
             const leaf = (parentItem?.children || [])[childIdx];
-            if (leaf) { setFocusedNestedItemId(leaf.isContainer ? (targetOf(parentItem, childIdx, m.sub_index ?? 0)?.id || leaf.id) : leaf.id); setFocusedIndex(-1); }
+            if (leaf) { setFocusedNestedItemId(leaf.isContainer ? (targetOf(parentItem, childIdx, m.sub_index ?? 0, m.sub_choice ?? -1)?.id || leaf.id) : leaf.id); setFocusedIndex(-1); }
             else      { setFocusedIndex(idx); setFocusedNestedItemId(null); }
           } else {
             setFocusedIndex(idx);
@@ -3149,9 +3190,9 @@ export default function App() {
   // quantize: when something is already playing, the bridge waits for the next quarter
   // note before jumping to this song. Automatic advance at a song's end passes false —
   // that jump is already due on the song's last beat, and waiting could slip past it.
-  async function playItem(item, index, childIndex = -1, updateFocus = true, quantize = true, subIndex = 0) {
+  async function playItem(item, index, childIndex = -1, updateFocus = true, quantize = true, subIndex = 0, subChild = -1) {
     if (!canControl) return; // view-only device — tray revoked Play/Stop
-    const targetItem = targetOf(item, childIndex, subIndex);     // (a choice that is a section plays its songs in turn)
+    const targetItem = targetOf(item, childIndex, subIndex, subChild);     // (a choice that is a section plays its songs in turn)
     if (!targetItem) return;
     const live = getLiveItem(targetItem);
     positionConfirmedRef.current = false; // require position to settle before gate can fire
@@ -3160,6 +3201,7 @@ export default function App() {
     setCurrentIndex(index);
     setCurrentChildIndex(childIndex);
     setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
+    setCurrentSubChild(childIndex >= 0 ? subChild : -1);
     if (updateFocus) {
       if (childIndex >= 0) {
         // PAC leaf played — keep selection on the leaf, not the folder
@@ -3177,7 +3219,7 @@ export default function App() {
     try {
       const r = await fetch(`${API}/play`, {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, sub_index: subIndex, quantize, name: live.name }),
+        body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, sub_index: subIndex, sub_choice: subChild, quantize, name: live.name }),
       });
       // the vote results region: when it ends, the winning song starts
       if ((await r.json()).results) resultsRef.current = item.id;
@@ -3275,7 +3317,7 @@ export default function App() {
     if (focusedIndex >= 0) return focusedIndex === currentIndex;
     const at = currentChildIndex >= 0 ? locateChoice(setlistItems, focusedNestedItemId) : null;
     return !!at && playbackItems[currentIndex]?.id === at.folder.id && at.choiceIdx === currentChildIndex
-      && (at.whole || at.sub === currentSubIndex);
+      && (at.whole || (at.sub === currentSubIndex && (at.subChild ?? -1) === currentSubChild));
   }
 
   function handleTransportPlayPause() {
@@ -3289,7 +3331,7 @@ export default function App() {
     if (focusedIndex < 0 && focusedNestedItemId) {      // a chosen song of a folder: play that one
       const at = locateChoice(setlistItems, focusedNestedItemId);
       const pbIdx = at ? playbackItems.findIndex(p => p.id === at.folder.id) : -1;
-      if (pbIdx >= 0) { playItem(at.folder, pbIdx, at.choiceIdx, true, true, at.sub); return; }
+      if (pbIdx >= 0) { playItem(at.folder, pbIdx, at.choiceIdx, true, true, at.sub, at.subChild ?? -1); return; }
     }
     const fi = focusedIndex >= 0 ? focusedIndex : (currentIndex >= 0 ? currentIndex : 0);
     if (playbackItems[fi]) playItem(playbackItems[fi], fi);
@@ -3319,14 +3361,17 @@ export default function App() {
     if (!item) return;
     // Determine active item: child or top-level
     const activeItem = currentChildIndex >= 0 && item.children?.[currentChildIndex]
-      ? targetOf(item, currentChildIndex, currentSubIndex)
+      ? targetOf(item, currentChildIndex, currentSubIndex, currentSubChild)
       : item;
     if (!activeItem) return;
     const live = getLiveItem(activeItem);
     if (!live) return;
+    // The thing that plays loops if IT is set to (a top-level song, or a choice / a song inside a choice /
+    // a sub-choice: wherever it sits)
+    const loops = !!activeItem.infiniteLoop;
     // Infinite loop fires slightly early to seek before Reaper stops at region end
     const isResults = currentChildIndex === -1 && resultsRef.current === item.id && (item.children || []).length > 0;
-    const triggerOffset = item.infiniteLoop || isResults ? 0.3 : 0.1;
+    const triggerOffset = loops || isResults ? 0.3 : 0.1;
     // Before the trigger window: reset gate and confirm position
     if (position < live.end - triggerOffset) {
       autoAdvanceFiredRef.current = false;
@@ -3338,7 +3383,7 @@ export default function App() {
     // Well past the end: reset gate (seek may have overshot)
     // Don't reset for infinite loops — keep gate locked until position is confirmed back near start
     if (position > live.end + 2.0) {
-      if (!item.infiniteLoop) autoAdvanceFiredRef.current = false;
+      if (!loops) autoAdvanceFiredRef.current = false;
       return;
     }
     // The results region plays once (even if set to loop), then the winner
@@ -3350,12 +3395,12 @@ export default function App() {
       return;
     }
     // In trigger window — infinite loop fires even if Reaper already stopped (race condition fix)
-    if (item.infiniteLoop && currentChildIndex === -1) {
+    if (loops) {
       if (!positionConfirmedRef.current) return;
       if (autoAdvanceFiredRef.current) return;
       autoAdvanceFiredRef.current = true;
       positionConfirmedRef.current = false; // require re-confirmation after seek before next trigger
-      const liveLoop = getLiveItem(item);
+      const liveLoop = getLiveItem(activeItem);
       fetch(`${API}/loop-seek`, {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({ pos: liveLoop.start }),
@@ -3376,7 +3421,13 @@ export default function App() {
     } else if (currentChildIndex >= 0) {
       // A choice that is a section: its next song; otherwise (or after its last) on to the next item
       const choice = item.children?.[currentChildIndex];
-      if (choice?.isContainer && currentSubIndex + 1 < sequence(choice).length) {
+      const seq = choice?.isContainer ? sequence(choice) : [];
+      const here = seq[currentSubIndex];
+      if (here && here.isFolder && currentSubChild === -1 && (here.children || []).length > 0) {
+        // a folder inside the choice: its own region is over. A key command folder waits for a pick (a sub-choice);
+        // another folder plays its selected one.
+        if (!here.keycommand) playItem(item, currentIndex, currentChildIndex, true, false, currentSubIndex, here.selectedChildIdx ?? 0);
+      } else if (choice?.isContainer && currentSubIndex + 1 < seq.length) {
         playItem(item, currentIndex, currentChildIndex, true, false, currentSubIndex + 1);
       } else playNext();
     } else if (autoAdvance) {
@@ -3384,7 +3435,7 @@ export default function App() {
     } else {
       stopPlayback();
     }
-  }, [position, autoAdvance, isPlaying, currentIndex, currentChildIndex, currentSubIndex]);
+  }, [position, autoAdvance, isPlaying, currentIndex, currentChildIndex, currentSubIndex, currentSubChild]);
 
   // ── Global keyboard nav — works in both edit and stage modes ─────────────
   // Uses a ref so the closure always sees current state
@@ -3700,7 +3751,11 @@ export default function App() {
         const ci = currentIndexRef.current;
         if (ci >= 0 && ci < items.length) {
           const item = items[ci];
-          if (item.isFolder && item.keycommand && item.children && item.children[idx]) {
+          const nest = nestedFolderOf(item, currentChildIndexRef.current, currentSubIndexRef.current);
+          if (nest && nest.keycommand && nest.children && nest.children[idx]) {
+            e.preventDefault();       // a folder inside the playing choice: this picks one of ITS choices
+            playItem(item, ci, currentChildIndexRef.current, true, true, currentSubIndexRef.current, idx);
+          } else if (item.isFolder && item.keycommand && item.children && item.children[idx]) {
             e.preventDefault();
             playItem(item, ci, idx); // immediately play that child
           }
@@ -4295,7 +4350,7 @@ export default function App() {
     const sub = inChoice ? Math.max(0, sequence(ctx.choice).findIndex(sg => sg.id === node.id)) : 0;
     const row = (
       <SetlistRow item={getLiveItem(node)} index={pbIdx} displayIndex={parent ? idx + 1 : undefined}
-        isCurrent={inChoice ? ctx.folderPb >= 0 && ctx.folderPb === currentIndex && ctx.choiceIdx === currentChildIndex && sub === currentSubIndex
+        isCurrent={inChoice ? ctx.folderPb >= 0 && ctx.folderPb === currentIndex && ctx.choiceIdx === currentChildIndex && sub === currentSubIndex && currentSubChild === -1
           : pbIdx >= 0 && pbIdx === currentIndex}
         isPlaying={isPlaying}
         isFocused={inChoice ? node.id === focusedNestedItemId : pbIdx >= 0 && pbIdx === focusedIndex}
@@ -4320,7 +4375,7 @@ export default function App() {
     return (
       <div key={node.id} className={parent ? "container-child-wrap" : undefined} data-sli={!inChoice && pbIdx >= 0 ? pbIdx : undefined}>
         {row}
-        {node.isFolder && !node.collapsed && !inChoice && (
+        {node.isFolder && !node.collapsed && (
           <div className={"folder-children" + (parent ? " container-folder-children" : "")}>
             <SortableContext items={(node.children || []).map(c => c.id)} strategy={verticalListSortingStrategy}>
               {(node.children || []).map((child, ci) => (child.isContainer
@@ -4335,7 +4390,9 @@ export default function App() {
                           parentIdx={pbIdx}
                           childIdx={ci}
                           isSelected={(node.selectedChildIdx ?? 0) === ci}
-                          isCurrent={pbIdx >= 0 && pbIdx === currentIndex && ci === currentChildIndex}
+                          isCurrent={inChoice
+                            ? ctx.folderPb >= 0 && ctx.folderPb === currentIndex && ctx.choiceIdx === currentChildIndex && sub === currentSubIndex && ci === currentSubChild
+                            : pbIdx >= 0 && pbIdx === currentIndex && ci === currentChildIndex}
                           isPlaying={isPlaying}
                           editMode={editing}
                           position={position}
@@ -4344,7 +4401,7 @@ export default function App() {
                           onEditVote={editVote}
                           onSelect={() => setSelectedChild(node.id, ci)}
                           onRemove={() => removeChildFromFolder(node.id, child.id)}
-                          onPlay={() => playItem(node, pbIdx, ci)}
+                          onPlay={() => (inChoice ? ctx.folderPb >= 0 && playItem(ctx.folder, ctx.folderPb, ctx.choiceIdx, true, true, sub, ci) : playItem(node, pbIdx, ci))}
                           onPause={pausePlayback}
                           onReplace={openSongMenu}
                           say={editing && sayFor ? sayFor(getLiveItem(child).name) : undefined}
@@ -4610,7 +4667,7 @@ export default function App() {
       {mode === "stage" && (
         <MobileStageView
           activeSetlist={activeSetlist} setlistItems={setlistItems} playbackItems={playbackItems}
-          currentIndex={currentIndex} currentChildIndex={currentChildIndex} currentSubIndex={currentSubIndex}
+          currentIndex={currentIndex} currentChildIndex={currentChildIndex} currentSubIndex={currentSubIndex} currentSubChild={currentSubChild}
           focusedIndex={focusedIndex} focusedSCItemId={focusedSCItemId} focusedNestedItemId={focusedNestedItemId}
           isPlaying={isPlaying} position={position} stageElapsed={stageElapsed} stageTotalTime={stageTotalTime}
           stageCollapsed={stageCollapsed} toggleStageCollapsed={toggleStageCollapsed} getLiveItem={getLiveItem}
