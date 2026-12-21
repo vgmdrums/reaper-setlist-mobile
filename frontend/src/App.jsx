@@ -286,6 +286,14 @@ function DraggableRegionRow(props) {
   return <RegionRow {...props} dragRef={setNodeRef} dragProps={{ ...attributes, ...listeners }} dragging={isDragging} />;
 }
 
+// The words the announcer will say for a song, under its name.
+function SayLine({ say }) {
+  if (!say) return null;
+  return <span className={`region-row-say${say.custom ? " custom" : ""}${say.silent ? " silent" : ""}`} title="What the announcer says">
+    {say.silent ? "🔇 Not announced" : `🔊 ${say.text}`}
+  </span>;
+}
+
 function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay, dragRef, dragProps, dragging, say, onMenu }) {
   return (
     <div
@@ -299,9 +307,7 @@ function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay, dragRef
       <div className="region-row-info">
         <span className="region-row-name">{region.name}</span>
         <span className="region-row-time">{fmt(region.start)}–{fmt(region.end)} · {fmt(region.end - region.start)}</span>
-        {say && <span className={`region-row-say${say.custom ? " custom" : ""}${say.silent ? " silent" : ""}`} title="What the announcer says">
-          {say.silent ? "🔇 Not announced" : `🔊 ${say.text}`}
-        </span>}
+        <SayLine say={say} />
       </div>
       {onPlay && <button className="row-play" onClick={e => { e.stopPropagation(); onPlay(region); }} title="Play in Reaper">▶</button>}
       <button className="row-add" onClick={e => { e.stopPropagation(); onAdd(region); }} title="Add to setlist">{added ? "✓" : "+"}</button>
@@ -312,7 +318,7 @@ function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay, dragRef
 // ─────────────────────────────────────────────────────────────────────────────
 // Child row (inside a folder item)
 // ─────────────────────────────────────────────────────────────────────────────
-function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying, editMode, onSelect, onRemove, onPlay, onPause, onReplace, position, dragAttrs, dragListeners, onEditVote }) {
+function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying, editMode, onSelect, onRemove, onPlay, onPause, onReplace, position, dragAttrs, dragListeners, onEditVote, say }) {
   const live = child; // caller passes getLiveItem(child) already
   const dur = live.end - live.start;
   const progress = isCurrent && dur > 0 ? Math.max(0, Math.min(1, (position - live.start) / dur)) : 0;
@@ -326,7 +332,10 @@ function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying
       )}
       <div className="sl-color" style={{background: live.color}} />
       <div className="sl-info">
-        <span className="sl-name">{live.name}</span>
+        <div className="sl-name-col">
+          <span className="sl-name">{live.name}</span>
+          <SayLine say={say} />
+        </div>
         {live.vote && <span className="sl-badge vote-badge">VOTE</span>}
         <span className="sl-dur">{fmt(live.end - live.start)}</span>
       </div>
@@ -445,7 +454,7 @@ function DropZone({ id, label, dragging }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Sortable setlist row
 // ─────────────────────────────────────────────────────────────────────────────
-function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode, onPlay, onPause, onRemove, onFocus, isFocused, position, onToggleLoop, onToggleFolder, onToggleCollapsed, onToggleKeycommand, onEditVote, onReplace }) {
+function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode, onPlay, onPause, onRemove, onFocus, isFocused, position, onToggleLoop, onToggleFolder, onToggleCollapsed, onToggleKeycommand, onEditVote, onReplace, say }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging, isOver } =
     useSortable({ id: item.id, disabled: !editMode });
   // a folder takes a dropped song in
@@ -474,7 +483,10 @@ function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode,
       <div className="sl-color" style={{ background: item.color }} />
       {editMode && <div className="sl-drag" {...attributes} {...listeners} title="Drag">⣿</div>}
       <div className="sl-info">
-        <span className="sl-name">{item.name}</span>
+        <div className="sl-name-col">
+          <span className="sl-name">{item.name}</span>
+          <SayLine say={say} />
+        </div>
         {item.infiniteLoop && <span className="sl-badge loop-badge">∞</span>}
         {item.isFolder && <span className="sl-badge folder-badge">⊞ {(item.children||[]).length}</span>}
         {item.isFolder && item.keycommand && <span className="sl-badge kc-folder-badge">⌨</span>}
@@ -4223,6 +4235,7 @@ export default function App() {
         onToggleKeycommand={toggleKeycommand}
         onEditVote={editVote}
         onReplace={openSongMenu}
+        say={editing && sayFor ? sayFor(getLiveItem(node).name) : undefined}
       />
     );
     return (
@@ -4255,6 +4268,7 @@ export default function App() {
                           onPlay={() => playItem(node, pbIdx, ci)}
                           onPause={pausePlayback}
                           onReplace={openSongMenu}
+                          say={editing && sayFor ? sayFor(getLiveItem(child).name) : undefined}
                         />
                       </div>
                     )}
