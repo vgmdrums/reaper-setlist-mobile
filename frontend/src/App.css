@@ -2290,3 +2290,11 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .ann-actions .aud-open-btn:disabled { opacity: .4; }
 .ann-region { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
 .ann-modal { max-width: 520px; }
+.region-row-say { font-family: var(--ui); font-size: 12px; color: var(--text2); opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.region-row-say.custom { color: var(--green); opacity: 1; }
+.region-row-say.silent { color: var(--text2); opacity: .7; font-style: italic; }
+/* stage: a section inside a section, and the songs of a choice that is a section */
+.mstage-nested, .mstage-choice-songs { margin-left: 18px; border-left: 3px solid var(--blue, #3b82f6); border-bottom: 1px solid var(--border); }
+.mstage-choice-songs { margin-left: 36px; border-left-color: var(--border2, #555); }
+.mstage-nested .mstage-nested { margin-left: 14px; }
+.mstage-pac-songs { display: block; font-size: 12px; font-weight: 500; opacity: .75; line-height: 1.25; margin-top: 2px; overflow: hidden; }

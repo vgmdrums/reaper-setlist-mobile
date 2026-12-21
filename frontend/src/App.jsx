@@ -286,18 +286,22 @@ function DraggableRegionRow(props) {
   return <RegionRow {...props} dragRef={setNodeRef} dragProps={{ ...attributes, ...listeners }} dragging={isDragging} />;
 }
 
-function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay, dragRef, dragProps, dragging }) {
+function RegionRow({ region, highlighted, added, onClick, onAdd, onPlay, dragRef, dragProps, dragging, say, onMenu }) {
   return (
     <div
       ref={dragRef} {...dragProps}
       className={`region-row${highlighted ? " hl" : ""}${added ? " added" : ""}${dragging ? " dragging" : ""}`}
       style={{ "--rc": region.color }}
       onClick={onClick}
+      onContextMenu={onMenu ? e => { e.preventDefault(); onMenu(region, e); } : undefined}
     >
       <span className="region-dot" style={{ background: region.color }} />
       <div className="region-row-info">
         <span className="region-row-name">{region.name}</span>
         <span className="region-row-time">{fmt(region.start)}–{fmt(region.end)} · {fmt(region.end - region.start)}</span>
+        {say && <span className={`region-row-say${say.custom ? " custom" : ""}${say.silent ? " silent" : ""}`} title="What the announcer says">
+          {say.silent ? "🔇 Not announced" : `🔊 ${say.text}`}
+        </span>}
       </div>
       {onPlay && <button className="row-play" onClick={e => { e.stopPropagation(); onPlay(region); }} title="Play in Reaper">▶</button>}
       <button className="row-add" onClick={e => { e.stopPropagation(); onAdd(region); }} title="Add to setlist">{added ? "✓" : "+"}</button>
@@ -965,7 +969,7 @@ function ConsoleDrawer({ onClose, onHelp, trackPeaks, clickTrackIdx, mainTrackId
 // Regions Drawer (mobile / narrow)
 // ─────────────────────────────────────────────────────────────────────────────
 function RegionsDrawer({ regions, loading, search, setSearch, highlightedIdx, setHighlightedIdx,
-                          onAdd, onPlay, reaperConnected, onClose, listRef, onKeyDown }) {
+                          onAdd, onPlay, reaperConnected, onClose, listRef, onKeyDown, sayFor, onMenu }) {
   const filtered = regions.filter(r => r.name.toLowerCase().includes(search.toLowerCase()));
   // Tapping a row adds it and the drawer stays open (so several can be added in a
   // row); the row flashes a ✓ and the header counts what's been added this visit.
@@ -999,7 +1003,8 @@ function RegionsDrawer({ regions, loading, search, setSearch, highlightedIdx, se
           : filtered.length === 0 ? <div className="empty-state"><span>No regions found</span></div>
           : filtered.map((r, i) => (
             <RegionRow key={r.id} region={r} highlighted={i === highlightedIdx} added={r.id === flashId}
-              onClick={() => { setHighlightedIdx(i); add(r); }} onAdd={add} onPlay={onPlay} />
+              onClick={() => { setHighlightedIdx(i); add(r); }} onAdd={add} onPlay={onPlay}
+              say={sayFor?.(r.name)} onMenu={onMenu} />
           ))}
         </div>
         <div className="search-hint">Tap a region to add it · ▶ to play it</div>
@@ -1036,6 +1041,22 @@ function insertAfterItem(items, targetId, newItem) {
     return { ...it, children: [...it.children.slice(0, ci + 1), newItem, ...it.children.slice(ci + 1)] };
   });
   return found ? next : [...items, newItem];
+}
+
+// Where a folder's choice (or a song inside a choice that is a section) sits: its folder, the choice, the choice's
+// number and the song's number within it. `whole` = the id is the choice itself.
+function locateChoice(items, id) {
+  const found = id ? findNode(items, id) : null;
+  if (!found) return null;
+  const chain = [...found.ancestors, found.node];
+  for (let k = chain.length - 2; k >= 0; k--) {
+    if (!chain[k].isFolder) continue;
+    const folder = chain[k], choice = chain[k + 1];
+    const choiceIdx = (folder.children || []).findIndex(c => c.id === choice.id);
+    const sub = choice.isContainer && id !== choice.id ? Math.max(0, sequence(choice).findIndex(sg => sg.id === id)) : 0;
+    return { folder, choice, choiceIdx, sub, whole: choice.id === id };
+  }
+  return null;
 }
 
 // The nearest ancestor that scrolls.
@@ -1609,6 +1630,14 @@ function useDeviceSettings(sheets) {
 const jsonHeaders = { "Content-Type": "application/json" };
 const annKey = name => (name || "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();   // same as announcer.key() in the companion
 
+// What will be said for a region (the same rule as what_to_say() in the companion).
+function announcement(name, texts, prefix) {
+  const entry = texts[annKey(name)];
+  if (entry?.silent) return { silent: true, custom: true, text: "" };
+  const words = (entry?.text || "").trim() || (name || "").trim();
+  return { silent: false, custom: !!entry?.text, text: [(prefix || "").trim(), words].filter(Boolean).join(" ") };
+}
+
 function AnnouncerSettings() {
   const [cfg, setCfg] = useState(null);
   const [msg, setMsg] = useState("");
@@ -1677,7 +1706,7 @@ function AnnouncerSettings() {
   </>);
 }
 
-function AnnounceEditor({ name, entry, onSaved, onClose }) {
+function AnnounceEditor({ name, entry, prefix, onSaved, onClose }) {
   const [text, setText] = useState(entry?.text || "");
   const [silent, setSilent] = useState(!!entry?.silent);
   const [busy, setBusy] = useState(false);
@@ -1690,7 +1719,7 @@ function AnnounceEditor({ name, entry, onSaved, onClose }) {
   }
   function test() {
     setMsg("");
-    fetch(`${API}/announce/test`, { method: "POST", headers: jsonHeaders, body: JSON.stringify({ text: text.trim() || name }) })
+    fetch(`${API}/announce/test`, { method: "POST", headers: jsonHeaders, body: JSON.stringify({ text: [(prefix || "").trim(), text.trim() || name].filter(Boolean).join(" ") }) })
       .catch(() => setMsg("The companion did not answer."));
   }
   return (
@@ -1700,7 +1729,7 @@ function AnnounceEditor({ name, entry, onSaved, onClose }) {
         <div className="modal-body">
           <div className="ann-region">{name}</div>
           <p className="sd-hint">What is said when this region plays. It stays with the region, so it is the same in every setlist you use it in.</p>
-          <input className="ann-input wide" autoFocus value={text} disabled={silent} placeholder={`Says: ${name}`} maxLength={300}
+          <input className="ann-input wide" autoFocus value={text} disabled={silent} placeholder={`Says: ${[(prefix || "").trim(), name].filter(Boolean).join(" ")}`} maxLength={300}
             onChange={e => setText(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") save({ text, silent }); }} aria-label="Announcer text" />
           <p className="sd-hint">Tip: spell a name how it sounds (for example “Dee Oh Tee Ell”) if the voice gets it wrong.</p>
@@ -2031,7 +2060,7 @@ function MobileStageView({
     const id = focusedIndex >= 0 ? playbackItems[focusedIndex]?.id : (focusedNestedItemId || focusedSCItemId);
     return revealRow(id);
   }, [focusedIndex, focusedNestedItemId, focusedSCItemId, isPlaying]);
-  useEffect(() => (isPlaying ? revealRow(playingLeaf?.id) : undefined), [currentIndex, currentChildIndex, isPlaying]);
+  useEffect(() => (isPlaying ? revealRow(playingLeaf?.id) : undefined), [currentIndex, currentChildIndex, currentSubIndex, isPlaying]);
 
   // Auto-scroll only follows the song that's actually playing (viewing another
   // song's chart while one plays leaves it alone).
@@ -2095,9 +2124,11 @@ function MobileStageView({
     const found = findNode(setlistItems, focusedNestedItemId);
     if (found) {
       selName = getLiveItem(found.node).name || found.node.name;
-      const folder = [...found.ancestors].reverse().find(a => a.isFolder);
-      selContainer = sectionAround(folder ? folder.id : found.node.id);
-      if (folder) selPlaying = playbackItems.findIndex(p => p.id === folder.id) === currentIndex && isPlaying;
+      const at = locateChoice(setlistItems, focusedNestedItemId);
+      selContainer = !at ? sectionAround(found.node.id)
+        : at.choice.isContainer && !at.whole ? at.choice.name : sectionAround(at.folder.id);
+      if (at) selPlaying = isPlaying && playbackItems[currentIndex]?.id === at.folder.id && at.choiceIdx === currentChildIndex
+        && (at.whole || at.sub === currentSubIndex);
     }
   }
 
@@ -2131,9 +2162,18 @@ function MobileStageView({
   // The "Up Next" box: the song after the one in the Now Playing box.
   const upNext = (() => {
     if (!selName) return null;
-    const idx = playbackItems.findIndex(p => getLiveItem(p).name === selName
-      || (p.isFolder && (p.children || []).some(c => getLiveItem(c).name === selName)));
-    const nxt = idx >= 0 ? playbackItems[idx + 1] : null;
+    let nxt = null;
+    const at = focusedIndex < 0 && !focusedSCItemId ? locateChoice(setlistItems, focusedNestedItemId) : null;
+    if (focusedIndex >= 0) nxt = playbackItems[focusedIndex + 1];
+    else if (at) {
+      // inside a choice that is a section: its next song, then whatever follows the folder
+      const songs = sequence(at.choice);
+      nxt = at.choice.isContainer && !at.whole && at.sub < songs.length - 1 ? songs[at.sub + 1]
+        : playbackItems[playbackItems.findIndex(p => p.id === at.folder.id) + 1];
+    } else {
+      const idx = playbackItems.findIndex(p => getLiveItem(p).name === selName);
+      nxt = idx >= 0 ? playbackItems[idx + 1] : null;
+    }
     if (!nxt) return null;
     const name = getLiveItem(nxt).name || nxt.name;
     return { name, hasSheet: sheetsFor(name).length > 0 };
@@ -2146,27 +2186,35 @@ function MobileStageView({
     else focus();
   }
 
-  function renderRow(item, pbIdx, { sub = false, kcNum = null, folder = null } = {}) {
+  function renderRow(item, pbIdx, { sub = false, kcNum = null, folder = null, inChoice = null } = {}) {
     const live = getLiveItem(item);
     // a choice of a folder is the one playing when its folder plays it
     const choicePlaying = sub && !!folder && folder.id === currentPlayingItemId && kcNum === currentChildIndex;
-    const isCurrent = item.id === currentPlayingItemId || choicePlaying;
-    const isFocused = item.id === focusedNestedItemId || (!sub && pbIdx === focusedIndex);
+    // a song inside a choice that is a section
+    const songPlaying = !!inChoice && inChoice.folder.id === currentPlayingItemId && inChoice.choiceIdx === currentChildIndex
+      && inChoice.sub === currentSubIndex;
+    const isCurrent = item.id === currentPlayingItemId || choicePlaying || songPlaying;
+    const isFocused = item.id === focusedNestedItemId || (!sub && !inChoice && pbIdx === focusedIndex);
     // a choice that is a section shows the progress of the song it is on
     const song = choicePlaying && item.isContainer ? getLiveItem(targetOf(folder, kcNum, currentSubIndex) || item) : live;
     const dur = (live.end || 0) - (live.start || 0);
     const sdur = (song.end || 0) - (song.start || 0);
-    const progress = isCurrent && isPlaying && sdur > 0
+    const progress = isCurrent && isPlaying && sdur > 0 && !item.isContainer      // (a section shows it on its song)
       ? Math.max(0, Math.min(1, (position - (song.start || 0)) / sdur)) : 0;
-    const cls = "mstage-row" + (sub ? " sub" : "")
-      + (isCurrent && isFocused ? " sel-play" : isCurrent ? " playing" : isFocused ? " selected" : "");
-    return (
-      <div key={item.id} data-row-id={item.id} className={cls}
-        onClick={() => tapLeaf(pbIdx, item, sub ? kcNum : -1, isFocused, () => {
+    const tap = inChoice
+      ? () => {
+          if (isFocused) playItem(inChoice.folder, inChoice.pbIdx, inChoice.choiceIdx, true, true, inChoice.sub);
+          else { setFocusedNestedItemId(item.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
+        }
+      : () => tapLeaf(pbIdx, item, sub ? kcNum : -1, isFocused, () => {
           if (sub) { setFocusedNestedItemId(item.id); setFocusedIndex(-1); }
           else { setFocusedIndex(pbIdx); }
           setFocusedSCItemId(null);
-        }, folder)}>
+        }, folder);
+    const cls = "mstage-row" + (sub ? " sub" : "")
+      + (isCurrent && isFocused ? " sel-play" : isCurrent ? " playing" : isFocused ? " selected" : "");
+    return (
+      <div key={item.id} data-row-id={item.id} className={cls} onClick={tap}>
         <span className="mstage-dot" style={{ background: live.color }} />
         <span className="mstage-name">{live.name}</span>
         {item.infiniteLoop && <span className="mstage-flag loop">∞</span>}
@@ -2179,34 +2227,57 @@ function MobileStageView({
     );
   }
 
-  // The list, sections inside sections: a nested section's header is indented by its depth.
+  // The list. A section inside a section is listed like any other, set in from the left so it's clear where it ends.
+  function sectionBlock(node, level, body) {
+    const collapsed = stageCollapsed.has(node.id);
+    const playingChild = itemsOf(node).find(c => c.id === currentPlayingItemId);
+    return (
+      <div key={node.id} className={level ? "mstage-nested" : undefined}>
+        <div className={`mstage-sec-hdr${node.isSoundcheck ? " sc" : ""}${level ? " nested" : ""}`}
+          onClick={() => toggleStageCollapsed(node.id)}>
+          {node.isSoundcheck && <span className="mstage-sc-badge">SC</span>}
+          <span className="mstage-sec-name">{node.name}</span>
+          {playingChild && <span className="mstage-sec-playing">→ {getLiveItem(playingChild).name}</span>}
+          <span className="mstage-sec-toggle">{collapsed ? "▶" : "▼"}</span>
+        </div>
+        {!collapsed && body()}
+      </div>
+    );
+  }
+
+  // A key command folder's choices. A choice that is a section is followed by its songs, each one pickable.
+  function renderChoices(folder, pbIdx) {
+    return (folder.children || []).map((choice, ci) => {
+      const row = renderRow(choice, pbIdx, { sub: true, kcNum: ci, folder });
+      if (!choice.isContainer) return row;
+      const songs = sequence(choice);
+      const inside = list => list.map(n => {
+        if (n.isContainer) return n.disabled ? null : sectionBlock(n, 1, () => inside(n.children || []));
+        const sub = songs.findIndex(sg => sg.id === n.id);
+        return renderRow(n, pbIdx, { inChoice: { folder, pbIdx, choiceIdx: ci, sub } });
+      });
+      return (
+        <React.Fragment key={choice.id}>
+          {row}
+          <div className="mstage-choice-songs">{inside(choice.children || [])}</div>
+        </React.Fragment>
+      );
+    });
+  }
+
   function renderStage(list, level) {
     return list.map(node => {
       if (node.disabled) return null;
       if (node.isContainer) {
         const children = node.children || [];
-        if (children.length === 0) return null;
-        const collapsed = stageCollapsed.has(node.id);
-        const playingChild = itemsOf(node).find(c => c.id === currentPlayingItemId);
-        return (
-          <div key={node.id} className={level ? "mstage-nested" : undefined}>
-            <div className={`mstage-sec-hdr${node.isSoundcheck ? " sc" : ""}${level ? " nested" : ""}`}
-              style={level ? { paddingLeft: 10 + level * 12 } : undefined} onClick={() => toggleStageCollapsed(node.id)}>
-              {node.isSoundcheck && <span className="mstage-sc-badge">SC</span>}
-              <span className="mstage-sec-name">{node.name}</span>
-              {playingChild && <span className="mstage-sec-playing">→ {getLiveItem(playingChild).name}</span>}
-              <span className="mstage-sec-toggle">{collapsed ? "▶" : "▼"}</span>
-            </div>
-            {!collapsed && renderStage(children, level + 1)}
-          </div>
-        );
+        return children.length === 0 ? null : sectionBlock(node, level, () => renderStage(children, level + 1));
       }
       const pbIdx = playbackItems.findIndex(p => p.id === node.id);
       if (node.isFolder && node.keycommand) {
         return (
           <React.Fragment key={node.id}>
             {renderRow(node, pbIdx)}
-            {(node.children || []).map((leaf, li) => renderRow(leaf, pbIdx, { sub: true, kcNum: li, folder: node }))}
+            {renderChoices(node, pbIdx)}
           </React.Fragment>
         );
       }
@@ -2264,6 +2335,7 @@ function MobileStageView({
                     onClick={() => playItem(currentPlayingParent, currentIndex, li)}>
                     <span className="mstage-pac-num">{li + 1}</span>
                     <span className="mstage-pac-name">{lr.name}</span>
+                    {leaf.isContainer && <span className="mstage-pac-songs">{sequence(leaf).map(sg => getLiveItem(sg).name).join(" · ")}</span>}
                   </button>
                 );
               })}
@@ -2401,6 +2473,7 @@ export default function App() {
   const [songMenu, setSongMenu] = useState(null);         // right-click in Edit mode: { x, y, item }
   const [replaceTarget, setReplaceTarget] = useState(null);   // the item that is getting another region
   const [announceTexts, setAnnounceTexts] = useState({});      // what the announcer says per region (by name)
+  const [announcePrefix, setAnnouncePrefix] = useState("");    // words said before every name
   const [announceTarget, setAnnounceTarget] = useState(null);  // the item whose announcer text is being edited
   // The section highlighted in the editor: regions you add go into it (a new section is highlighted when
   // it's created; clicking a section's header highlights it; selecting any song clears it).
@@ -2611,7 +2684,7 @@ export default function App() {
             // Playing a PAC child — move focus to the leaf, not the folder
             const parentItem = playbackItemsRef.current[idx];
             const leaf = (parentItem?.children || [])[childIdx];
-            if (leaf) { setFocusedNestedItemId(leaf.id); setFocusedIndex(-1); }
+            if (leaf) { setFocusedNestedItemId(leaf.isContainer ? (targetOf(parentItem, childIdx, m.sub_index ?? 0)?.id || leaf.id) : leaf.id); setFocusedIndex(-1); }
             else      { setFocusedIndex(idx); setFocusedNestedItemId(null); }
           } else {
             setFocusedIndex(idx);
@@ -3007,7 +3080,7 @@ export default function App() {
       if (childIndex >= 0) {
         // PAC leaf played — keep selection on the leaf, not the folder
         const leaf = item.children[childIndex];
-        if (leaf) { setFocusedNestedItemId(leaf.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
+        if (leaf) { setFocusedNestedItemId(leaf.isContainer ? targetItem.id : leaf.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
       } else {
         setFocusedIndex(index);
         setFocusedNestedItemId(null);
@@ -3116,9 +3189,9 @@ export default function App() {
   function selectionIsPlaying() {
     if (!isPlaying || focusedSCItemId) return false;
     if (focusedIndex >= 0) return focusedIndex === currentIndex;
-    if (!focusedNestedItemId || currentChildIndex < 0) return false;
-    const choice = playbackItems[currentIndex]?.children?.[currentChildIndex];
-    return !!choice && (choice.id === focusedNestedItemId || sequence(choice).some(sg => sg.id === focusedNestedItemId));
+    const at = currentChildIndex >= 0 ? locateChoice(setlistItems, focusedNestedItemId) : null;
+    return !!at && playbackItems[currentIndex]?.id === at.folder.id && at.choiceIdx === currentChildIndex
+      && (at.whole || at.sub === currentSubIndex);
   }
 
   function handleTransportPlayPause() {
@@ -3128,6 +3201,11 @@ export default function App() {
       const found = findNode(setlistItems, focusedSCItemId);
       if (found) playDirect(found.node);
       return;
+    }
+    if (focusedIndex < 0 && focusedNestedItemId) {      // a chosen song of a folder: play that one
+      const at = locateChoice(setlistItems, focusedNestedItemId);
+      const pbIdx = at ? playbackItems.findIndex(p => p.id === at.folder.id) : -1;
+      if (pbIdx >= 0) { playItem(at.folder, pbIdx, at.choiceIdx, true, true, at.sub); return; }
     }
     const fi = focusedIndex >= 0 ? focusedIndex : (currentIndex >= 0 ? currentIndex : 0);
     if (playbackItems[fi]) playItem(playbackItems[fi], fi);
@@ -3924,9 +4002,10 @@ export default function App() {
   useBackClose(!!replaceTarget, () => setReplaceTarget(null));
   useBackClose(!!announceTarget, () => setAnnounceTarget(null));
   useEffect(() => {
-    if (!isAdmin) return;
-    fetch(`${API}/announce/texts`).then(r => (r.ok ? r.json() : {})).then(setAnnounceTexts).catch(() => {});
-  }, [isAdmin]);
+    if (!isAdmin || ds.showSettings) return;
+    fetch(`${API}/announce/texts`).then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(d => { setAnnounceTexts(d.texts || {}); setAnnouncePrefix(d.prefix || ""); }).catch(() => {});
+  }, [isAdmin, ds.showSettings]);
   useBackClose(!!confirmDlg, () => setConfirmDlg(null));
 
   // Preload every chart page (see sheetPageCache). Songs come in setlist order,
@@ -3987,6 +4066,9 @@ export default function App() {
   const editing = mode === "edit";
   const dragging = !!activeId && editing;
   const openSongMenu = (item, e) => setSongMenu({ x: e.clientX, y: e.clientY, item });
+  // the region list: right-click for the announcer text, which is also shown under each region (admin devices only)
+  const openRegionMenu = isAdmin ? (region, e) => setSongMenu({ x: e.clientX, y: e.clientY, item: region, isRegion: true }) : undefined;
+  const sayFor = isAdmin ? name => announcement(name, announceTexts, announcePrefix) : undefined;
 
   function sectionTime(section) {
     let t = 0;
@@ -4299,6 +4381,7 @@ export default function App() {
                       <DraggableRegionRow key={r.id} region={r} highlighted={i === highlightedIdx} added={r.id === panelFlashId}
                         onClick={() => { setHighlightIdx(i); addFromPanel(r); }} onAdd={addFromPanel}
                         onPlay={playRegion}
+                        say={sayFor?.(r.name)} onMenu={openRegionMenu}
                       />
                     </div>
                   ))}
@@ -4599,7 +4682,7 @@ export default function App() {
         <RegionsDrawer regions={regions} loading={loadingRegions}
           search={search} setSearch={setSearch}
           highlightedIdx={highlightedIdx} setHighlightedIdx={setHighlightIdx}
-          onAdd={addToSetlist} onPlay={playRegion}
+          onAdd={addToSetlist} onPlay={playRegion} sayFor={sayFor} onMenu={openRegionMenu}
           reaperConnected={reaperConnected}
           onClose={() => setShowDrawer(false)}
           listRef={regionListRef} onKeyDown={handleSearchKey} />
@@ -4615,7 +4698,7 @@ export default function App() {
           <div className="ctx-menu" style={{ left: Math.min(songMenu.x, window.innerWidth - 230), top: Math.min(songMenu.y, window.innerHeight - 100) }}
             onClick={e => e.stopPropagation()}>
             <div className="ctx-title">{songMenu.item.name}</div>
-            <button className="ctx-item" onClick={() => { setReplaceTarget(songMenu.item); setSongMenu(null); }}>Replace region…</button>
+            {!songMenu.isRegion && <button className="ctx-item" onClick={() => { setReplaceTarget(songMenu.item); setSongMenu(null); }}>Replace region…</button>}
             <button className="ctx-item" onClick={() => { setAnnounceTarget(songMenu.item); setSongMenu(null); }}>
               Announcer text…{(() => { const e = announceTexts[annKey(getLiveItem(songMenu.item).name)]; return e ? (e.silent ? " (silent)" : " ✓") : ""; })()}
             </button>
@@ -4624,7 +4707,7 @@ export default function App() {
       )}
       {announceTarget && (() => {
         const nm = getLiveItem(announceTarget).name || announceTarget.name;
-        return <AnnounceEditor name={nm} entry={announceTexts[annKey(nm)]} onSaved={setAnnounceTexts} onClose={() => setAnnounceTarget(null)} />;
+        return <AnnounceEditor name={nm} entry={announceTexts[annKey(nm)]} prefix={announcePrefix} onSaved={setAnnounceTexts} onClose={() => setAnnounceTarget(null)} />;
       })()}
       {replaceTarget && (
         <SongSearch regions={regions} recentNames={[]} all title="REPLACE REGION"

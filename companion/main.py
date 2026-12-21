@@ -31,7 +31,7 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -502,7 +502,7 @@ async def announce_set_config(req: AnnounceConfig):
 
 @api.get("/announce/texts")
 async def announce_texts():
-    return announcer.get_texts()
+    return {"texts": announcer.get_texts(), "prefix": announcer.get_config()["prefix"]}
 
 @api.put("/announce/text", dependencies=[Depends(require_admin)])
 async def announce_set_text(req: AnnounceText):
