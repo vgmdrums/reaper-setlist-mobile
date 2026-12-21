@@ -391,18 +391,18 @@ function ContainerHeader({ item, editMode, highlighted, onCollapse, onRename, on
           <button className="container-btn" onClick={() => onAddChild(item.id)} title="Add highlighted region">+ Region</button>
           {onAddSection && <button className="container-btn" onClick={() => onAddSection(item.id)} title="Add a section inside this one">+ Section</button>}
           <button
-            className={`container-btn${item.isSoundcheck ? " soundcheck-active" : ""}`}
+            className={`container-btn sq${item.isSoundcheck ? " soundcheck-active" : ""}`}
             onClick={() => onToggleSoundcheck(item.id)}
             title="Toggle soundcheck (manual play only, excluded from auto-advance)">
             SC
           </button>
           <button
-            className={`container-btn${item.disabled ? " disabled-off" : " disabled-on"}`}
+            className={`container-btn sq${item.disabled ? " disabled-off" : " disabled-on"}`}
             onClick={() => onToggleDisabled(item.id)}
             title="Disable section (hidden in stage view, excluded from playback)">
             {item.disabled ? "OFF" : "ON"}
           </button>
-          <button className="container-btn remove" onClick={() => onRemove(item.id)} title="Remove section">✕</button>
+          <button className="container-btn sq remove" onClick={() => onRemove(item.id)} title="Remove section">✕</button>
         </div>
       )}
     </div>
@@ -1668,11 +1668,22 @@ function AnnouncerSettings() {
     setMsg("");
     fetch(`${API}/announce/test`, { method: "POST", headers: jsonHeaders,
       body: JSON.stringify({ text: `${cfg.prefix ? cfg.prefix + " " : ""}Testing. This is ${(cfg.voice || "the voice").replace(/^Microsoft /, "")}.` }) })
-      .then(r => { if (!r.ok) setMsg("Only the admin device can do that."); }).catch(() => setMsg("The companion did not answer."));
+      .then(r => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then(d => setMsg(d.ok === false ? `Could not play it: ${d.msg}` : (d.msg && d.msg !== "speaking" ? `Played: ${d.msg}` : "")))
+      .catch(s => setMsg(s === 403 || s === 401 ? "Only the admin device can do that." : "The companion did not answer."));
   }
   if (!cfg) return <p className="sd-hint">{msg || "Loading…"}</p>;
   const devices = cfg.devices || [];
   const voices = cfg.voices?.length ? cfg.voices : [cfg.voice];
+  // Through REAPER: every output of the audio device REAPER has open (an interface's channels beyond what Windows
+  // lists, one channel on its own, ASIO), or a track named "Announcer".
+  const outs = cfg.reaper_outputs || [];
+  const reaperChoices = [
+    ...(cfg.has_sws ? [{ v: "reaper:track", label: `The REAPER track named “${cfg.track_name || "Announcer"}”` }] : []),
+    ...outs.flatMap((name, i) => [{ v: `reaper:out:${i}:mono`, label: `Output ${i + 1}${name ? ` — ${name}` : ""} (mono)` }]),
+    ...outs.flatMap((name, i) => (i % 2 === 0 && i + 1 < outs.length ? [{ v: `reaper:out:${i}:stereo`, label: `Outputs ${i + 1}+${i + 2} (stereo)` }] : [])),
+  ];
+  const knownDevice = !cfg.device || devices.includes(cfg.device) || reaperChoices.some(c => c.v === cfg.device);
   return (<>
     <label className="settings-check">
       <input type="checkbox" checked={cfg.enabled} onChange={e => put({ enabled: e.target.checked })} />
@@ -1689,9 +1700,20 @@ function AnnouncerSettings() {
     <div className="ann-row"><span>Output</span>
       <select value={cfg.device || ""} onChange={e => put({ device: e.target.value })} aria-label="Announcer output">
         <option value="">Windows default output</option>
-        {cfg.device && !devices.includes(cfg.device) && <option value={cfg.device}>{cfg.device} (not found)</option>}
-        {devices.map(d => <option key={d} value={d}>{d}</option>)}
+        {!knownDevice && <option value={cfg.device}>{cfg.device.startsWith("reaper:") ? "A REAPER output (REAPER is not connected)" : `${cfg.device} (not found)`}</option>}
+        <optgroup label="Windows outputs">
+          {devices.map(d => <option key={d} value={d}>{d}</option>)}
+        </optgroup>
+        {reaperChoices.length > 0 && <optgroup label="Through REAPER — all outputs of its audio device">
+          {reaperChoices.map(c => <option key={c.v} value={c.v}>{c.label}</option>)}
+        </optgroup>}
       </select></div>
+    {reaperChoices.length === 0 && (
+      <p className="sd-hint">
+        Windows lists only some interfaces' outputs (the X Air: stereo pairs up to channel 8 of 18). To use every output,
+        open REAPER with the bridge running: its outputs then appear here under “Through REAPER”.
+      </p>
+    )}
     <div className="settings-zoom">
       <span>Speed</span>
       <input type="range" min="0.6" max="1.6" step="0.05" value={cfg.rate} aria-label="Announcer speed"
@@ -1712,8 +1734,9 @@ function AnnouncerSettings() {
       {msg && <span className="sd-hint">{msg}</span>}
     </div>
     <p className="sd-hint">
-      The output list is every audio output Windows knows, including each pair on your interface. If you play through an
-      ASIO driver, pick the pair that is free for this.
+      “Windows outputs” are what Windows shows for your interface. “Through REAPER” plays it on REAPER's own audio device, so
+      any channel works (also while REAPER holds an ASIO driver); the “{cfg.track_name || "Announcer"}” track choice puts it
+      through that track's fader, FX and routing.
     </p>
   </>);
 }

@@ -31,12 +31,12 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.8.3"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
 # an update the bridge has to be restarted in REAPER — the page says so while it reports less.
-BRIDGE_VERSION = 11
+BRIDGE_VERSION = 12
 
 # ── Bridge file paths ─────────────────────────────────────────────────────────
 def get_reaper_resource_path() -> str:
@@ -66,6 +66,7 @@ def get_reaper_resource_path() -> str:
 REAPER_RESOURCE = get_reaper_resource_path()
 STATE_FILE = os.path.join(REAPER_RESOURCE, "genius_state.json")
 CMD_FILE   = os.path.join(REAPER_RESOURCE, "genius_cmd.json")
+ANNOUNCE_FILE = os.path.join(REAPER_RESOURCE, "genius_announce.json")   # announcer audio for the bridge to play (its own file: a song's /play command must not overwrite it)
 
 if getattr(sys, "frozen", False):
     BRIDGE_SCRIPT = os.path.join(sys._MEIPASS, "genius_bridge.lua")
@@ -161,6 +162,17 @@ def send_command(action: int = 0, pos: float = None, loop_pos: float = None, qua
         return True
     except OSError:
         return False
+
+def _send_announce(req: dict) -> bool:
+    try:
+        with open(ANNOUNCE_FILE, "w", encoding="utf-8") as f:
+            json.dump(req, f, separators=(',', ':'))
+        return True
+    except OSError:
+        return False
+
+announcer.bridge_send = _send_announce
+announcer.bridge_state = lambda: read_bridge_state() if bridge_connected() else {}
 
 def install_bridge() -> dict:
     """Copy genius_bridge.lua into REAPER's Scripts folder, quitting a running
@@ -513,8 +525,8 @@ async def announce_test(req: AnnounceTest):
     """Say something now (even while the announcer is switched off) so the voice and output can be checked."""
     cfg = announcer.get_config()
     text = (req.text or "").strip() or announcer.what_to_say(req.name or "", cfg) or "Testing the announcer"
-    announcer.speak(text, cfg)
-    return {"status": "speaking", "text": text}
+    result = await asyncio.to_thread(announcer.test, text)
+    return {"status": "speaking" if result["ok"] else "failed", "text": text, **result}
 
 @api.get("/results-winner", dependencies=[Depends(require_transport_control)])
 async def results_winner(item_id: str):
@@ -1515,6 +1527,7 @@ if __name__ == "__main__":
     threading.Thread(target=request_firewall_access, daemon=True).start()
     threading.Thread(target=update_check_loop, daemon=True).start()
     threading.Thread(target=_bridge_monitor, daemon=True).start()
+    announcer.start_prewarm(_region_names)
     threading.Thread(target=_video_window_loop, daemon=True).start()
     threading.Thread(target=usb_tether_loop, daemon=True).start()
 

@@ -1,4 +1,4 @@
--- Genius SetList Bridge Script v11 (song changes land on the next quarter note, without a MIDI flam; timing diagnostics; tempo + beat position; updates itself; instance id)
+-- Genius SetList Bridge Script v12 (song changes land on the next quarter note, without a MIDI flam; timing diagnostics; tempo + beat position; updates itself; instance id; announcer audio through REAPER's own outputs)
 -- Actions > Load ReaScript > genius_bridge.lua > Run
 -- Optional: Actions > Add to startup actions
 
@@ -164,6 +164,109 @@ local function diag_json()
     d.start_lag_ms and string.format("%.1f", d.start_lag_ms) or "null")
 end
 
+-- ── Announcer audio ─────────────────────────────────────────────────────────
+-- The companion renders a spoken announcement to a .wav and asks for it here (genius_announce.json), so it can come
+-- out of ANY output of the audio device REAPER already has open (ASIO included: an interface's channels beyond what
+-- Windows shows, mono outputs, ...), or through a REAPER track (needs the SWS extension) to use that track's fader,
+-- FX and routing. Starting a new one cuts the old one off.
+local ANN_FILE = reaper.GetResourcePath() .. "/genius_announce.json"
+local last_ann_id = ""
+local ann_prev = nil                                   -- { kind = "xen" | "cf", h = <preview handle> }
+local ann_status = { id = "", ok = true, msg = "" }    -- the outcome of the last request, shown in the app
+local outputs_json_cache, outputs_json_at = "[]", -1000
+
+function audio_outputs_json()
+  local now = reaper.time_precise()
+  if now - outputs_json_at < 5 then return outputs_json_cache end
+  outputs_json_at = now
+  local ok, out = pcall(function()
+    local names = {}
+    for i = 0, (reaper.GetNumAudioOutputs() or 0) - 1 do
+      local nm = reaper.GetOutputChannelName(i)
+      names[#names + 1] = '"' .. esc(nm or ("Output " .. (i + 1))) .. '"'
+    end
+    return "[" .. table.concat(names, ",") .. "]"
+  end)
+  if ok then outputs_json_cache = out end
+  return outputs_json_cache
+end
+
+function announce_json()
+  return string.format('{"id":"%s","ok":%s,"msg":"%s"}', esc(ann_status.id), ann_status.ok and "true" or "false", esc(ann_status.msg))
+end
+
+local function stop_announce()
+  local p = ann_prev
+  ann_prev = nil
+  if not p then return end
+  pcall(function()
+    if p.kind == "xen" then reaper.Xen_StopSourcePreview(p.h) else reaper.CF_Preview_Stop(p.h) end
+  end)
+end
+
+local function find_track(name)
+  name = (name or ""):lower()
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local _, n = reaper.GetSetMediaTrackInfo_String(tr, "P_NAME", "", false)
+    if (n or ""):lower() == name then return tr end
+  end
+  return nil
+end
+
+local function run_announce(raw)
+  local id   = raw:match('"id":"([^"]+)"') or ""
+  local path = (raw:match('"file":"([^"]+)"') or ""):gsub("\\\\", "\\")
+  local mode = raw:match('"mode":"(%a+)"') or "out"
+  local ch   = math.tointeger(tonumber(raw:match('"ch":(%d+)')) or 0) or 0
+  local mono = raw:match('"mono":true') ~= nil
+  local gain = tonumber(raw:match('"gain":([%d%.]+)')) or 1.0
+  local track_name = (raw:match('"track":"([^"]*)"') or ""):gsub("\\\\", "\\")
+  local function result(ok, msg) ann_status = { id = id, ok = ok, msg = msg } end
+
+  local f = io.open(path, "rb")
+  if not f then return result(false, "REAPER can't open the announcement file") end
+  f:close()
+  stop_announce()
+  local src = reaper.PCM_Source_CreateFromFile(path)   -- never destroyed: REAPER may still own it (a leak of a few KB beats a crash on stage)
+  if not src then return result(false, "REAPER can't read the announcement file") end
+
+  if mode == "track" then
+    if not reaper.APIExists("CF_CreatePreview") then return result(false, "Playing through a track needs the SWS extension") end
+    local tr = find_track(track_name)
+    if not tr then return result(false, 'No track named "' .. track_name .. '" in this project') end
+    local pv = reaper.CF_CreatePreview(src)
+    if not pv then return result(false, "REAPER couldn't start the preview") end
+    reaper.CF_Preview_SetOutputTrack(pv, 0, tr)
+    reaper.CF_Preview_SetValue(pv, "D_VOLUME", gain)
+    reaper.CF_Preview_Play(pv)
+    ann_prev = { kind = "cf", h = pv }
+    return result(true, 'playing on track "' .. track_name .. '"')
+  end
+
+  if not reaper.APIExists("Xen_StartSourcePreview") then return result(false, "This REAPER version can't play to an output") end
+  local idx = ch
+  if mono then idx = idx | 1024 end                    -- REAPER's preview output: low bits = first channel, 1024 = mono
+  local h = reaper.Xen_StartSourcePreview(src, gain, false, idx)
+  if not h then return result(false, "REAPER couldn't start the preview") end
+  ann_prev = { kind = "xen", h = h }
+  result(true, "playing on output " .. (ch + 1) .. (mono and "" or "+" .. (ch + 2)))
+end
+
+local function process_announce()
+  local raw = read_file(ANN_FILE)
+  if not raw or raw == "" then return end
+  local id = raw:match('"id":"([^"]+)"')
+  if not id or id == last_ann_id then return end
+  last_ann_id = id
+  local ts = tonumber(raw:match('"ts":(%d+)'))
+  write_file(ANN_FILE, "")
+  if ts and math.abs(os.time() - ts) > 5 then return end        -- stale: don't announce a song that's long gone
+  local ok, err = pcall(run_announce, raw)
+  if not ok then ann_status = { id = id, ok = false, msg = "error: " .. tostring(err) } end
+end
+-- ────────────────────────────────────────────────────────────────────────────
+
 local function collect_state()
   local play = reaper.GetPlayState()
   local pos  = reaper.GetPlayPosition()
@@ -180,12 +283,13 @@ local function collect_state()
     proj_name = proj_path:match("([^/\\]+)%.rpp$") or ""
   end
   return string.format(
-    '{"bridge_version":11,"instance":"%s","is_playing":%s,"is_paused":%s,"position":%.4f,"proj_path":"%s","proj_name":"%s","regions":%s,"tracks":%s,"peaks":%s,"midi_devices":%s,"jump_diag":%s,"tick_gap_ms":%.1f,"qn":%.4f,"bpm":%.2f}',
+    '{"bridge_version":12,"instance":"%s","is_playing":%s,"is_paused":%s,"position":%.4f,"proj_path":"%s","proj_name":"%s","regions":%s,"tracks":%s,"peaks":%s,"midi_devices":%s,"jump_diag":%s,"tick_gap_ms":%.1f,"qn":%.4f,"bpm":%.2f,"audio_outputs":%s,"has_sws":%s,"announce":%s}',
     INSTANCE,
     (play==1) and "true" or "false",
     (play==2) and "true" or "false",
     pos, esc(proj_path), esc(proj_name),
-    collect_regions(), collect_tracks(), collect_peaks(), collect_midi_devices(), diag_json(), tick_gap_max * 1000, beat_qn, beat_bpm)
+    collect_regions(), collect_tracks(), collect_peaks(), collect_midi_devices(), diag_json(), tick_gap_max * 1000, beat_qn, beat_bpm,
+    audio_outputs_json(), reaper.APIExists("CF_CreatePreview") and "true" or "false", announce_json())
 end
 
 -- ── Song changes on the beat ────────────────────────────────────────────────
@@ -377,6 +481,7 @@ local function tick()
   service_pending_jump()
   service_jump_verify()
   process_command()
+  pcall(process_announce)
   if _should_quit then return end  -- stop deferring; Reaper releases the file
   reaper.SetExtState("GeniusSetList", "heartbeat", tostring(os.time()), false)
   write_file(STATE_FILE, collect_state())

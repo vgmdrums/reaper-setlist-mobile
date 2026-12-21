@@ -1577,6 +1577,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--ui);font-size:14px
 .narrow .mode-btn,
 .narrow .fm-close,
 .narrow .row-play,
+.narrow .sl-flag-btn,
 .narrow .row-add {
   min-height: 40px;
   min-width: 40px;
@@ -2299,3 +2300,11 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .mstage-nested .mstage-nested { margin-left: 14px; }
 .mstage-pac-songs { display: block; font-size: 12px; font-weight: 500; opacity: .75; line-height: 1.25; margin-top: 2px; overflow: hidden; }
 .sl-name-col { display: flex; flex-direction: column; min-width: 0; }
+
+/* Every button on a setlist row and section header is the size of the remove button (26px) */
+.sl-flags { gap: 4px; }
+.sl-flag-btn { width: 26px; height: 26px; border-radius: 2px; box-sizing: border-box; font-size: 12px; flex-shrink: 0; }
+.container-actions { display: flex; align-items: center; gap: 4px; }
+.container-btn { height: 26px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; border-radius: 2px; padding: 0 8px; line-height: 1; }
+.container-btn.sq { width: 26px; padding: 0; }
+.sl-btn { box-sizing: border-box; flex-shrink: 0; }
