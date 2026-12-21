@@ -2308,3 +2308,13 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .container-btn { height: 26px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; border-radius: 2px; padding: 0 8px; line-height: 1; }
 .container-btn.sq { width: 26px; padding: 0; }
 .sl-btn { box-sizing: border-box; flex-shrink: 0; }
+
+/* Change a setlist's linked REAPER project */
+.relink-list { display:flex; flex-direction:column; gap:4px; max-height:260px; overflow-y:auto; margin-top:4px; }
+.relink-item { display:flex; flex-direction:column; align-items:flex-start; gap:1px; text-align:left; padding:7px 10px;
+  background:var(--bg3,#1c1c22); border:1px solid var(--border,#333); border-radius:3px; color:inherit; cursor:pointer; }
+.relink-item:hover { border-color:var(--green); }
+.relink-item.on { border-color:var(--green); background:rgba(46,204,113,.12); }
+.relink-name { font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+.relink-folder { font-size:11px; opacity:.6; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+.modal-confirm:disabled { opacity:.4; cursor:default; }

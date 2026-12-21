@@ -167,7 +167,7 @@ class Audience:
                     stored = {}
                 screen = {"hidden": False, "chat": True, "photos": True, "emojis": True, "qr": True, "qr_pos": "br",
                           "photo_secs": 8, "chat_secs": 25, "approve": True,
-                          "highlight_every": 120, "highlight_secs": 10, "votes": True,
+                          "highlight_every": 120, "highlight_secs": 10, "votes": True, "voting": True,
                           "results_region": "- Results -"}
                 screen.update(stored.get("screen") or {})
                 join = stored.get("join_url", "")
@@ -620,8 +620,8 @@ def song_started(setlists_path: str, item_id: str, child_index: Optional[int], s
     """Told by the app's Play: posts or lines up whatever votes go with the song that just started. True when it is
     the results region, so the app is to ask which song won when it ends."""
     try:
-        if not (hub.configured() and hub.is_open()):
-            return False
+        if not (hub.configured() and hub.is_open()) or not hub.cfg["screen"].get("voting", True):
+            return False                                 # (voting switched off: songs just play)
         with open(setlists_path, "r", encoding="utf-8") as f:
             setlists = json.load(f)
         item, results = votes.find_item(setlists, item_id), None
@@ -669,6 +669,7 @@ class ScreenChange(BaseModel):
     chat_secs: Optional[int] = Field(None, ge=0, le=600)        # 0: stays until newer messages push it off
     approve: Optional[bool] = None
     votes: Optional[bool] = None
+    voting: Optional[bool] = None                                # False: no votes at all (nothing posted, songs just play)
     highlight_every: Optional[int] = Field(None, ge=0, le=1800)   # seconds; 0: never
     highlight_secs: Optional[int] = Field(None, ge=5, le=60)
     results_region: Optional[str] = Field(None, max_length=200)   # the region after which the winner plays
@@ -812,6 +813,10 @@ def register(app, valid_token):
             hub.save()
             if change.hidden:
                 hub.emit({"type": "clear"})
+        if change.voting is False:                      # switched off: close what is open, drop what was lined up
+            hub.votes.armed, hub.votes.results = None, None
+            threading.Thread(target=hub.votes.end, daemon=True).start()
+            hub.wake.set()
         return {"status": "ok"}
 
     @control.post("/video")
@@ -829,6 +834,8 @@ def register(app, valid_token):
             raise HTTPException(409, "Set up the Discord channel first")
         if not hub.is_open():
             raise HTTPException(409, "Open the show first")
+        if not hub.cfg["screen"].get("voting", True):
+            raise HTTPException(409, "Voting is switched off: turn it on first")
         vote = votes.clean(req.model_dump())
         if not vote:
             raise HTTPException(400, "A vote needs at least two different choices")

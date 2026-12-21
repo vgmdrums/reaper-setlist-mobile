@@ -31,7 +31,7 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.4"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -627,6 +627,27 @@ async def current_project_path():
         name = os.path.splitext(os.path.basename(path))[0]
     return {"path": path, "name": name}
 
+@api.get("/recent-projects")
+async def recent_projects():
+    """The projects REAPER opened lately (its File > Recent projects list), newest first, so a setlist can be
+    relinked to one with a tap instead of typing a path."""
+    import configparser
+    out = []
+    try:
+        ini = os.path.join(get_reaper_resource_path(), "reaper.ini")
+        cp = configparser.RawConfigParser(strict=False)
+        cp.optionxform = str
+        cp.read(ini, encoding="utf-8")
+        if cp.has_section("Recent"):
+            for k in sorted(cp.options("Recent")):
+                p = (cp.get("Recent", k) or "").strip()
+                if k.lower().startswith("recent") and p.lower().endswith(".rpp") and os.path.isfile(p):
+                    out.append({"path": p, "name": os.path.splitext(os.path.basename(p))[0],
+                                "folder": os.path.basename(os.path.dirname(p))})
+    except Exception as e:
+        print(f"[recent-projects] {e}")
+    return {"projects": out}
+
 @api.post("/link-current-project")
 async def link_current_project():
     """Replaces the old desktop app's native file-browse dialog (not available
@@ -921,7 +942,7 @@ async def serve_icon(filename: str):
     raise HTTPException(404, "Icon not found")
 
 API_ROUTES = {"audience", "overlay", "audience-panel", "health", "projects", "regions", "transport", "play", "seek", "stop", "pause",
-              "play-selected", "results-winner", "link-current-project", "current-project-path",
+              "play-selected", "results-winner", "link-current-project", "current-project-path", "recent-projects",
               "install-bridge", "tracks", "open-reaper", "setlists", "debug", "ws", "clients",
               "manifest.json", "icons", "sw.js", "midi-devices", "midi-reset", "midi",
               "instructions", "config-status"}

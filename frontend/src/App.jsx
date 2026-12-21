@@ -527,7 +527,7 @@ function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode,
 // ─────────────────────────────────────────────────────────────────────────────
 // File Menu
 // ─────────────────────────────────────────────────────────────────────────────
-function FileMenu({ setlists, activeId, onNew, onLoad, onRename, onDelete, onClose }) {
+function FileMenu({ setlists, activeId, onNew, onLoad, onRename, onDelete, onRelink, onClose }) {
   const [renaming, setRenaming] = useState(null);
   const [renameVal, setRenameVal] = useState("");
   const sorted = [...setlists].sort((a,b) => (b.lastUsed || b.createdAt||0) - (a.lastUsed || a.createdAt||0));
@@ -565,6 +565,7 @@ function FileMenu({ setlists, activeId, onNew, onLoad, onRename, onDelete, onClo
                 </div>
                 <div className="fm-row-actions">
                   <button className="fm-btn" onClick={e => startRename(sl,e)} title="Rename">✎</button>
+                  <button className="fm-btn" onClick={e => { e.stopPropagation(); onRelink(sl); }} title="Change the linked REAPER project">🔗</button>
                   <button className="fm-btn danger" onClick={e => { e.stopPropagation(); onDelete(sl.id); }} title="Delete">✕</button>
                 </div>
               </>)}
@@ -623,6 +624,53 @@ function MidiDeviceBar({ devices, availableDevices }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// Pick a different REAPER project (.rpp) for a setlist: REAPER's recent projects, the one open now, or a typed path.
+function RelinkModal({ setlist, onSave, onClose }) {
+  const [path, setPath] = useState(setlist.rppPath || "");
+  const [recent, setRecent] = useState(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    fetch(`${API}/recent-projects`).then(r => r.json()).then(d => setRecent(d.projects || [])).catch(() => setRecent([]));
+  }, []);
+  async function useCurrent() {
+    setMsg("");
+    try {
+      const r = await fetch(`${API}/link-current-project`, { method: "POST" });
+      const d = await r.json();
+      if (d.path) setPath(d.path); else setMsg(d.detail || "REAPER has no project open.");
+    } catch (e) { setMsg("The companion did not answer."); }
+  }
+  const same = p => p.replace(/\\/g, "/").toLowerCase() === path.replace(/\\/g, "/").toLowerCase();
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="new-sl-modal" onClick={e => e.stopPropagation()}>
+        <div className="modal-hdr"><span>CHANGE PROJECT — {setlist.name}</span><button className="fm-close" onClick={onClose}>✕</button></div>
+        <div className="modal-body">
+          <label className="modal-label">LINKED REAPER PROJECT (.rpp)</label>
+          <input className="modal-input rpp" value={path} onChange={e => { setPath(e.target.value); setMsg(""); }}
+            placeholder="C:\path\to\project.rpp" spellCheck={false} />
+          <div className="modal-rpp-btns"><button className="modal-rpp-btn" onClick={useCurrent}>⟳ USE THE PROJECT OPEN IN REAPER</button></div>
+          <label className="modal-label" style={{ marginTop: 14 }}>RECENT REAPER PROJECTS</label>
+          <div className="relink-list">
+            {recent === null && <div className="sd-hint">Loading…</div>}
+            {recent && recent.length === 0 && <div className="sd-hint">No recent projects found — type the path above.</div>}
+            {(recent || []).map(p => (
+              <button key={p.path} className={"relink-item" + (same(p.path) ? " on" : "")} onClick={() => { setPath(p.path); setMsg(""); }} title={p.path}>
+                <span className="relink-name">{p.name}</span><span className="relink-folder">{p.folder}</span>
+              </button>
+            ))}
+          </div>
+          {msg && <div className="modal-error">{msg}</div>}
+        </div>
+        <div className="modal-footer">
+          <button className="modal-cancel" onClick={onClose}>CANCEL</button>
+          <button className="modal-confirm" disabled={!path.trim()} onClick={() => onSave(setlist.id, path.trim())}>SAVE</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -2522,6 +2570,7 @@ export default function App() {
   const [narrow,        setNarrow]       = useState(false);
   const [showNewSetlist, setShowNewSetlist] = useState(false);
   const [newSetlistDraft, setNewSetlistDraft] = useState(null);
+  const [relinkTarget, setRelinkTarget] = useState(null);
 
   // Bounce out of Edit mode the moment this device isn't (or stops being)
   // admin — covers the initial locked-down default and a live role change
@@ -3842,6 +3891,13 @@ export default function App() {
   }
 
   // ── Settings ───────────────────────────────────────────────────────────────
+  function relinkSetlist(id, path) {
+    const next = allSetlists.map(s => s.id === id ? { ...s, rppPath: path } : s);
+    setAllSetlists(next);
+    saveAllSetlistsToDisk(next);
+    setRelinkTarget(null);
+  }
+
   function updateRpp(path) {
     const next = allSetlists.map(s => s.id === activeSetlistId ? { ...s, rppPath: path } : s);
     setAllSetlists(next);
@@ -4693,6 +4749,7 @@ export default function App() {
             setAllSetlists(next); saveAllSetlistsToDisk(next);
           }}
           onDelete={deleteSetlist}
+          onRelink={sl => { setRelinkTarget(sl); setShowFileMenu(false); }}
           onClose={() => setShowFileMenu(false)} />
       )}
 
@@ -4770,6 +4827,8 @@ export default function App() {
       )}
 
       {/* ── New Setlist Modal ── */}
+      {relinkTarget && <RelinkModal setlist={relinkTarget} onSave={relinkSetlist} onClose={() => setRelinkTarget(null)} />}
+
       {showNewSetlist && newSetlistDraft && (
         <div className="overlay" onClick={() => setShowNewSetlist(false)}>
           <div className="new-sl-modal" onClick={e => e.stopPropagation()}>
