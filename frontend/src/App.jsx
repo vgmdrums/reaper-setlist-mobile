@@ -1713,6 +1713,51 @@ function announcement(name, texts, prefix) {
   return { silent: false, custom: !!entry?.text, text: [(prefix || "").trim(), words].filter(Boolean).join(" ") };
 }
 
+// A voice file: type the text, pick the voice, and it is spoken into a .wav that REPLACES a file REAPER uses
+// (the venue's name, say). The file keeps its sample rate and channels; the first time, the original is kept aside.
+function VoiceFileSettings() {
+  const [f, setF] = useState(null);
+  const [msg, setMsg] = useState({ text: "", bad: false });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    fetch(`${API}/tts/file`).then(r => (r.ok ? r.json() : Promise.reject())).then(setF)
+      .catch(() => setMsg({ text: "The companion did not answer.", bad: true }));
+  }, []);
+  if (!f) return <p className="sd-hint">{msg.text || "Loading…"}</p>;
+  const voices = f.voices?.length ? f.voices : [f.voice];
+  const body = () => JSON.stringify({ text: f.text, voice: f.voice, path: f.path });
+  function run(what) {
+    setBusy(true); setMsg({ text: "", bad: false });
+    fetch(`${API}/tts/${what}`, { method: what === "file" ? "PUT" : "POST", headers: jsonHeaders, body: body() })
+      .then(r => (r.ok ? r.json() : r.json().then(d => Promise.reject(d.detail || r.status))))
+      .then(d => setMsg({ text: what === "preview" ? (d.ok === false ? `Could not play it: ${d.msg}` : "Playing…") : d.msg, bad: d.ok === false }))
+      .catch(e => setMsg({ text: e === 403 || e === 401 ? "Only the admin device can do that." : String(e), bad: true }))
+      .finally(() => setBusy(false));
+  }
+  return (<>
+    <p className="sd-hint">
+      Turns text into a spoken .wav and writes it over a file you pick, for something in REAPER that should change from gig
+      to gig (the venue's name). The file keeps its format, so REAPER just plays the new words.
+    </p>
+    <div className="ann-row"><span>Text</span>
+      <input type="text" className="ann-input" value={f.text} maxLength={500} placeholder="e.g. Live from the Rusty Anchor Tavern"
+        aria-label="Text to speak" onChange={e => setF({ ...f, text: e.target.value })} /></div>
+    <div className="ann-row"><span>Voice</span>
+      <select value={f.voice} onChange={e => setF({ ...f, voice: e.target.value })} aria-label="Voice file voice">
+        {voices.map(v => <option key={v} value={v}>{v}</option>)}
+      </select></div>
+    <div className="ann-row"><span>File to replace</span>
+      <input type="text" className="ann-input" value={f.path} spellCheck={false} placeholder="C:\path\to\venue-name.wav"
+        aria-label="File to replace" onChange={e => setF({ ...f, path: e.target.value })} /></div>
+    <div className="ann-actions">
+      <button className="aud-open-btn" disabled={busy || !f.text.trim()} onClick={() => run("preview")}>Listen first</button>
+      <button className="aud-open-btn" disabled={busy || !f.text.trim() || !f.path.trim()} onClick={() => run("make")}>Create and replace the file</button>
+      {msg.text && <span className={"sd-hint" + (msg.bad ? " ann-bad" : "")}>{msg.text}</span>}
+    </div>
+    <p className="sd-hint">“Listen first” plays through the announcer's output above. The original file is copied to the app's backup folder the first time it is replaced. Must be a .wav; the path is on the PC running the companion.</p>
+  </>);
+}
+
 function AnnouncerSettings() {
   const [cfg, setCfg] = useState(null);
   const [msg, setMsg] = useState("");
@@ -1871,6 +1916,8 @@ function DeviceSettings({ ds, canControl, onAudience, isAdmin }) {
               {isAdmin && (<>
               <div className="settings-section-title">ANNOUNCER</div>
               <AnnouncerSettings />
+              <div className="settings-section-title">VOICE FILE</div>
+              <VoiceFileSettings />
               </>)}
               <div className="settings-section-title">DISPLAY</div>
               <div className="settings-zoom">
@@ -3018,6 +3065,18 @@ export default function App() {
   }
 
   function toggleItemFlag(itemId, flag) {
+    if (flag === 'isFolder') {
+      // Turning a folder back into a plain song would throw its choices away: it has to be emptied first.
+      const cur = findNode(setlistItemsRef.current, itemId)?.node;
+      const inner = cur && cur.isFolder ? (cur.children || []) : [];
+      if (inner.length > 0) {
+        askConfirm({
+          title: "REMOVE THE ITEMS INSIDE FIRST",
+          message: `"${cur.name}" still has ${inner.length} ${inner.length === 1 ? "item" : "items"} inside it (${inner.map(c => c.name).slice(0, 4).join(", ")}${inner.length > 4 ? ", …" : ""}). Remove them all, then you can change it back to a single song.`,
+        });
+        return;
+      }
+    }
     mutateSetlist(items => updateNode(items, itemId, item => {
       if (flag === 'isFolder') {
         return item.isFolder
@@ -4873,11 +4932,13 @@ export default function App() {
             <div className="confirm-title">{confirmDlg.title}</div>
             <div className="confirm-msg">{confirmDlg.message}</div>
             <div className="confirm-actions">
-              <button className="modal-cancel" autoFocus onClick={() => setConfirmDlg(null)}>CANCEL</button>
-              <button className="modal-confirm danger"
-                onClick={() => { const fn = confirmDlg.onConfirm; setConfirmDlg(null); fn(); }}>
-                {confirmDlg.confirmLabel || "OK"}
-              </button>
+              <button className="modal-cancel" autoFocus onClick={() => setConfirmDlg(null)}>{confirmDlg.onConfirm ? "CANCEL" : "OK"}</button>
+              {confirmDlg.onConfirm && (
+                <button className="modal-confirm danger"
+                  onClick={() => { const fn = confirmDlg.onConfirm; setConfirmDlg(null); fn(); }}>
+                  {confirmDlg.confirmLabel || "OK"}
+                </button>
+              )}
             </div>
           </div>
         </div>

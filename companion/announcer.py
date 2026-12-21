@@ -447,6 +447,119 @@ def speak(text: str, cfg: dict = None) -> None:
     threading.Thread(target=run, daemon=True).start()
 
 
+def send_track(path: str, track: str, gain: float = 1.0):
+    """Plays the .wav on the REAPER track called `track` (the bridge needs the SWS extension). Returns the request id."""
+    if not bridge_send or not bridge_ready():
+        return None
+    req = {"id": str(uuid.uuid4()), "ts": int(time.time()), "gain": round(float(gain), 3),
+           "mode": "track", "track": track or TRACK_NAME, "file": path}
+    return req["id"] if bridge_send(req) else None
+
+
+def wait_status(req_id, timeout: float = 3.0) -> dict:
+    return _wait_status(req_id, timeout) if req_id else {"ok": False, "msg": "REAPER is not connected, or its bridge script is older than v12"}
+
+
+def wav_seconds(path: str) -> float:
+    try:
+        with wave.open(path, "rb") as w:
+            return w.getnframes() / float(w.getframerate() or 1)
+    except Exception:
+        return 2.0
+
+
+def render_voice(text: str, voice: str, rate: float = 1.0):
+    """The .wav of `text` in the voice `voice` (the announcer's own voice settings aren't used). None if it can't be made."""
+    cfg = {**get_config(), "voice": voice or "Microsoft David", "rate": max(0.5, min(2.0, float(rate or 1.0)))}
+    return _render(text, cfg)
+
+
+def speak_with(text: str, voice: str, rate: float = 1.0) -> dict:
+    """Say `text` now in `voice`, out of the announcer's chosen output (a quick listen)."""
+    cfg = {**get_config(), "voice": voice or "Microsoft David", "rate": max(0.5, min(2.0, float(rate or 1.0)))}
+    path = _render(text, cfg)
+    if not path:
+        return {"ok": False, "msg": "Windows could not make the voice"}
+    if is_reaper(cfg["device"]):
+        if not bridge_ready():
+            return {"ok": False, "msg": "REAPER is not connected, or its bridge script is older than v12"}
+        rid = _send_to_reaper(path, cfg)
+        return _wait_status(rid) if rid else {"ok": False, "msg": "Could not reach REAPER"}
+    speak(text, cfg)
+    return {"ok": True, "msg": "speaking"}
+
+
+# ── A voice file: the text, spoken, written over a .wav that REAPER uses (the venue's name, say) ──
+
+def get_tts_file() -> dict:
+    d = _load().get("tts_file")
+    d = d if isinstance(d, dict) else {}
+    return {"text": str(d.get("text") or ""), "voice": str(d.get("voice") or "Microsoft David"),
+            "path": str(d.get("path") or "")}
+
+
+def set_tts_file(text: str, voice: str, path: str) -> dict:
+    data = _load()
+    data["tts_file"] = {"text": (text or "").strip()[:500], "voice": voice or "Microsoft David", "path": (path or "").strip().strip('"')}
+    _save(data)
+    return get_tts_file()
+
+
+def _backup_dir() -> str:
+    d = os.path.join(os.path.dirname(pairing.CONFIG_FILE), "tts_backups")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def make_file(text: str, voice: str, path: str, rate: float = 1.0) -> dict:
+    """Speaks `text` and writes it over the .wav at `path`, keeping that file's sample rate and channels so REAPER takes
+    it as the same kind of file. The first time, the original is copied to the app's backup folder."""
+    text, path = (text or "").strip(), (path or "").strip().strip('"')
+    if not text:
+        return {"ok": False, "msg": "Type the text to speak"}
+    if not path:
+        return {"ok": False, "msg": "Give the path of the file to replace"}
+    if not path.lower().endswith(".wav"):
+        return {"ok": False, "msg": "The file to replace must be a .wav"}
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        return {"ok": False, "msg": f"That folder doesn't exist: {folder}"}
+    src = render_voice(text, voice, rate)
+    if not src:
+        return {"ok": False, "msg": "Windows could not make the voice"}
+    rate_out, channels = 0, 1
+    if os.path.isfile(path):
+        try:
+            with wave.open(path, "rb") as w:
+                rate_out, channels = w.getframerate(), max(1, min(2, w.getnchannels()))
+        except Exception:
+            pass                                    # (not a plain PCM wav: written at the voice's own rate)
+        try:
+            back = os.path.join(_backup_dir(), hashlib.sha1(path.lower().encode("utf-8")).hexdigest()[:10] + "_" + os.path.basename(path))
+            if not os.path.exists(back):
+                import shutil
+                shutil.copy2(path, back)
+        except OSError as e:
+            return {"ok": False, "msg": f"Could not keep a copy of the original first: {e}"}
+    samples, src_rate = _read_wav(src)
+    rate_out = rate_out or 44100
+    pcm = _prepare(samples, src_rate, rate_out, channels, 1.0)
+    tmp = path + ".tts_part"
+    try:
+        with wave.open(tmp, "wb") as w:
+            w.setnchannels(channels); w.setsampwidth(2); w.setframerate(rate_out)
+            w.writeframes(pcm)
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return {"ok": False, "msg": f"Could not write the file ({e}). Is it open in another program?"}
+    secs = len(pcm) / (2.0 * channels * rate_out)
+    return {"ok": True, "msg": f"Replaced {os.path.basename(path)} ({secs:.1f} s, {rate_out} Hz)", "seconds": round(secs, 2)}
+
+
 def test(text: str) -> dict:
     """Say `text` now and report what happened (waits for REAPER's answer when it goes through REAPER)."""
     cfg = get_config()

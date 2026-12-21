@@ -47,6 +47,13 @@
   .tally { display: flex; justify-content: space-between; gap: 10px; border-radius: 6px; padding: 8px 10px; margin-top: 4px; font-size: 16px; }
   .tally.win { outline: 2px solid #facc15; }
   .warnText { color: #ff9d9d; }
+  .rem { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
+  .rem .remrow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .rem .remrow > * { min-height: 44px; }
+  .rem select { width: auto; flex: 1 1 150px; }
+  .rem .remtext { min-height: 70px; resize: vertical; }
+  .rem input[type=number] { width: 84px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .rem .remrow button { flex: 1 1 100px; }
   .hide { display: none !important; }
   #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: #fff; color: #111; padding: 10px 16px; border-radius: 8px; font-weight: 700; max-width: 92vw; }
 </style>
@@ -83,6 +90,14 @@
       <select id="resultsRegion"></select>
     </label>
     <p class="hint">Put the vote on this folder, with the songs to choose from inside it. When that region ends, the song with the most votes starts.</p>
+  </section>
+
+  <section>
+    <h2>REMINDERS</h2>
+    <p class="hint">Messages sent for you on a timer while the show is open: either posted in the Discord chat by the bot, or shown on the screen only. The timer starts when you open the show.</p>
+    <p class="hint warnText hide" id="remError"></p>
+    <div id="reminders"></div>
+    <button id="addRem">+ Add a reminder</button>
   </section>
 
   <section>
@@ -154,6 +169,23 @@
     <h2>REAPER VIDEO (FOR OBS)</h2>
     <label class="check"><input type="checkbox" id="behind">Hide REAPER's video window behind REAPER</label>
     <p class="hint">Keeps it full HD and out of sight. Capture it in OBS with a Window Capture source. It has to stay open in REAPER.</p>
+  </section>
+
+  <section id="talkBox" class="hide">
+    <h2>PRIVATE VOICE CHANNEL</h2>
+    <p class="hint">Whatever you type in this Discord channel is spoken (Windows voice) and played through REAPER on a track of your choice. Make a channel only you can see (and add the bot to it: View Channel + Read Message History), then pick it here. Messages typed before you switch it on are never spoken.</p>
+    <p class="hint warnText hide" id="talkPublic">This channel can be seen by everyone in the server: anything typed in it will be spoken. Make it private in Discord first.</p>
+    <p class="hint warnText hide" id="talkError"></p>
+    <label class="check"><input type="checkbox" id="talkOn"><b>Read this channel out</b></label>
+    <label class="pick">Channel <select id="talkChannel"></select></label>
+    <label class="pick">REAPER track <input type="text" id="talkTrack" list="trackList" placeholder="Announcer" style="width:180px"></label>
+    <datalist id="trackList"></datalist>
+    <label class="pick">Voice <select id="talkVoice"></select></label>
+    <label class="check"><input type="checkbox" id="talkChar"><b>BT Jones pops out on the screen and talks along</b></label>
+    <label class="pick">Corner <select id="talkCorner"><option value="right">Bottom right</option><option value="left">Bottom left</option></select></label>
+    <label class="pick">Mouth timing <input type="number" id="talkLag" step="0.05" min="-0.5" max="1.5" style="width:70px"> s <button id="talkBt">Show BT Jones</button></label>
+    <p class="hint">Mouth timing: if his mouth moves before you hear the voice, raise it a little (0.2 is a good start). "Show BT Jones" tries him on the screen for 5 seconds, without any sound.</p>
+    <p class="hint">The track must exist in the open REAPER project (it plays through that track's fader, FX and routing; needs the SWS extension). <span id="talkCount"></span></p>
   </section>
 
   <section id="setup" class="hide">
@@ -275,6 +307,9 @@ function renderWipe(w) {
 }
 function render(s) {
   renderVote(s.vote, s.vote_error);
+  renderReminders(s.reminders || []);
+  $("remError").textContent = s.reminder_error ? "The last reminder didn't go out: " + s.reminder_error : "";
+  $("remError").classList.toggle("hide", !s.reminder_error);
   channelName = s.channel_name;
   renderWipe(s.wiping);
   renderRegions(s.regions || [], s.screen.results_region);
@@ -304,7 +339,84 @@ function render(s) {
     if (s.has_token && !listed) findChannels(s);
   }
   renderItems(s.items);
+  renderTalk(s);
 }
+let voicesLoaded = false;
+function renderTalk(s) {
+  $("talkBox").classList.toggle("hide", !s.local);
+  if (!s.local || !s.talk) return;
+  const t = s.talk;
+  $("talkOn").checked = !!t.enabled;
+  if (document.activeElement !== $("talkTrack")) $("talkTrack").value = t.track || "";
+  $("trackList").replaceChildren(...(s.tracks || []).map(n => { const o = document.createElement("option"); o.value = n; return o; }));
+  if (document.activeElement !== $("talkChannel") && t.channel_id) $("talkChannel").value = t.guild_id + ":" + t.channel_id;
+  $("talkPublic").classList.toggle("hide", t.private !== false);
+  $("talkError").textContent = t.error ? "The last message wasn't played: " + t.error : "";
+  $("talkError").classList.toggle("hide", !t.error);
+  $("talkChar").checked = t.character !== false;
+  if (document.activeElement !== $("talkCorner")) $("talkCorner").value = t.corner || "right";
+  if (document.activeElement !== $("talkLag")) $("talkLag").value = t.lag || 0;
+  $("talkCount").textContent = t.spoken ? t.spoken + " spoken so far." : "";
+  if (!voicesLoaded) {
+    voicesLoaded = true;
+    api("/talk/voices").then(r => r.json()).then(d => {
+      $("talkVoice").replaceChildren(...d.voices.map(v => new Option(v, v)));
+      $("talkVoice").value = (state && state.talk && state.talk.voice) || "Microsoft David";
+    }).catch(() => { voicesLoaded = false; });
+  } else if (document.activeElement !== $("talkVoice") && t.voice) $("talkVoice").value = t.voice;
+}
+// ── reminders: edited here, saved a moment after the last change ──
+let reminders = [], remDirty = false, remSaveTimer = 0;
+function renderReminders(list) {
+  if (remDirty || document.activeElement?.closest?.("#reminders")) return;     // don't rebuild while typing
+  reminders = list.map(r => ({ ...r }));
+  drawReminders();
+}
+function drawReminders() {
+  const box = $("reminders");
+  box.replaceChildren(...reminders.map((r, i) => {
+    const div = document.createElement("div"); div.className = "rem";
+    const kind = document.createElement("select");
+    kind.append(new Option("Post in the Discord chat", "chat"), new Option("Show on the screen only", "screen"));
+    kind.value = r.kind;
+    const text = document.createElement("textarea"); text.className = "remtext"; text.maxLength = 500;
+    text.placeholder = r.kind === "chat" ? "e.g. Type in the chat to be on screen! Send photos and emojis too" : "What to show on the screen";
+    text.value = r.text;
+    const every = document.createElement("input"); every.type = "number"; every.min = 1; every.max = 720; every.value = r.every;
+    const secs = document.createElement("input"); secs.type = "number"; secs.min = 3; secs.max = 120; secs.value = r.secs;
+    const on = document.createElement("input"); on.type = "checkbox"; on.checked = r.enabled;
+    const onLbl = document.createElement("label"); onLbl.className = "check"; onLbl.append(on, "On");
+    const row1 = document.createElement("div"); row1.className = "remrow"; row1.append(kind, onLbl);
+    const row2 = document.createElement("div"); row2.className = "remrow";
+    const lblE = document.createElement("span"); lblE.textContent = "every"; const lblM = document.createElement("span"); lblM.textContent = "minutes";
+    row2.append(lblE, every, lblM);
+    if (r.kind === "screen") { const l1 = document.createElement("span"); l1.textContent = "· stays"; const l2 = document.createElement("span"); l2.textContent = "seconds"; row2.append(l1, secs, l2); }
+    const now = document.createElement("button"); now.textContent = "Send now";
+    const del = document.createElement("button"); del.textContent = "Remove"; del.className = "warn";
+    const row3 = document.createElement("div"); row3.className = "remrow"; row3.append(now, del);
+    const change = fn => () => { fn(); remDirty = true; clearTimeout(remSaveTimer); remSaveTimer = setTimeout(saveReminders, 700); };
+    kind.onchange = change(() => { r.kind = kind.value; drawReminders(); });
+    text.oninput = change(() => { r.text = text.value; });
+    every.oninput = change(() => { r.every = Number(every.value) || 10; });
+    secs.oninput = change(() => { r.secs = Number(secs.value) || 12; });
+    on.onchange = change(() => { r.enabled = on.checked; });
+    now.onclick = async () => { await saveReminders(); await send("/reminders/send", { id: r.id }, r.kind === "chat" ? "Posted in the chat" : "Sent to the screen"); };
+    del.onclick = change(() => { reminders.splice(i, 1); drawReminders(); });
+    div.append(row1, text, row2, row3);
+    return div;
+  }));
+}
+async function saveReminders() {
+  clearTimeout(remSaveTimer);
+  try {
+    const d = await (await api("/reminders", { reminders })).json();
+    reminders = d.reminders.map(r => ({ ...r })); remDirty = false; toast("Reminders saved");
+  } catch (e) { toast(e.message); }
+}
+$("addRem").onclick = () => {
+  reminders.push({ id: Math.random().toString(36).slice(2, 10), kind: "chat", text: "", every: 10, secs: 12, enabled: true });
+  remDirty = true; drawReminders(); clearTimeout(remSaveTimer); remSaveTimer = setTimeout(saveReminders, 1500);
+};
 let listed = false;
 async function findChannels(s) {
   listed = true;
@@ -317,6 +429,12 @@ async function findChannels(s) {
       return group;
     }));
     $("intent").classList.toggle("hide", d.content_intent);
+    const t = (state && state.talk) || {};
+    $("talkChannel").replaceChildren(new Option("Not set", ""), ...d.guilds.map(g => {
+      const group = document.createElement("optgroup"); group.label = g.name;
+      group.append(...g.channels.map(c => new Option("#" + c.name, g.id + ":" + c.id, false, c.id === t.channel_id)));
+      return group;
+    }));
     $("addBot").href = d.add_bot_url; $("addBot").classList.remove("hide");
   } catch (e) { toast(e.message); }
 }
@@ -328,6 +446,17 @@ async function refresh() {
   timer = setTimeout(refresh, 1500);
 }
 
+$("talkOn").onchange = () => send("/talk", { enabled: $("talkOn").checked }, $("talkOn").checked ? "Reading the channel out" : "Switched off");
+$("talkChannel").onchange = () => {
+  const [g, c] = $("talkChannel").value.split(":");
+  $("talkChannel").blur(); send("/talk", { guild_id: g || "", channel_id: c || "" }, "Saved");
+};
+$("talkTrack").onchange = () => send("/talk", { track: $("talkTrack").value.trim() || "Announcer" }, "Saved");
+$("talkChar").onchange = () => send("/talk", { character: $("talkChar").checked }, "Saved");
+$("talkCorner").onchange = () => { $("talkCorner").blur(); send("/talk", { corner: $("talkCorner").value }, "Saved"); };
+$("talkLag").onchange = () => send("/talk", { lag: parseFloat($("talkLag").value) || 0 }, "Saved");
+$("talkBt").onclick = () => send("/talk/preview", {}, "BT Jones is on the screen");
+$("talkVoice").onchange = () => { $("talkVoice").blur(); send("/talk", { voice: $("talkVoice").value }, "Saved"); };
 $("openBtn").onclick = () => send("/show", { open: !state?.server.open });
 $("hideBtn").onclick = () => send("/screen", { hidden: !state?.screen.hidden });
 document.querySelectorAll("[data-screen]").forEach(c => c.onchange = () => send("/screen", { [c.dataset.screen]: c.checked }));

@@ -29,6 +29,14 @@
   .spot span { display: block; font-size: 5vmin; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
   .spot img { height: 6vmin; width: auto; vertical-align: -1.2vmin; }
   .spot.gone { opacity: 0; }
+  /* a reminder from the show runner: a banner along the bottom, on the screen only */
+  #notice { position: absolute; left: 0; right: 0; bottom: 5vmin; display: flex; justify-content: center; pointer-events: none; z-index: 6; }
+  .note { box-sizing: border-box; max-width: 88vw; padding: 2vmin 4vmin; border-radius: 2.4vmin; text-align: center;
+          background: rgba(10, 8, 14, .92); border: .6vmin solid #facc15; color: #fff; font-size: 4.4vmin; font-weight: 800;
+          line-height: 1.25; overflow-wrap: anywhere; box-shadow: 0 0 4vmin rgba(250, 204, 21, .45), 0 1.4vmin 4vmin rgba(0, 0, 0, .6);
+          animation: note-in .5s cubic-bezier(.2, 1.4, .4, 1) both; transition: opacity .6s; }
+  .note.gone { opacity: 0; }
+  @keyframes note-in { from { opacity: 0; transform: translateY(6vmin) scale(.9); } }
   @keyframes spot-in { from { opacity: 0; transform: translateX(-50%) scale(.4); } }
   /* a running vote: a results bar across the top, and "vote now" filling the middle when it opens */
   .bar { position: absolute; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: .8vmin;
@@ -93,6 +101,17 @@
   /* keep the chat and the photos clear of the code's corner */
   body[data-qr="bl"] #chat { bottom: 32vmin; max-height: 56vmin; }
   body[data-qr="tr"] .shot { top: 32vmin; }
+  /* BT Jones: pops out of a bottom corner while the private voice channel is being read out, jaw following the voice */
+  #bt { position: absolute; bottom: -20vmin; height: 74vmin; aspect-ratio: var(--ar, .6); z-index: 7; pointer-events: none;
+        filter: drop-shadow(0 1.2vmin 2.4vmin rgba(0, 0, 0, .55)); transform-origin: 50% 100%;
+        transition: transform .55s cubic-bezier(.2, 1.35, .35, 1); }
+  #bt.right { right: 1vmin; transform: translate(70%, 95%) rotate(18deg) scaleX(1); }
+  #bt.left { left: 1vmin; transform: translate(-70%, 95%) rotate(-18deg) scaleX(-1); }   /* mirrored: faces the middle */
+  #bt.right.up { transform: translate(0, 0) rotate(0deg) scaleX(1); }
+  #bt.left.up { transform: translate(0, 0) rotate(0deg) scaleX(-1); }
+  #bt .p { position: absolute; display: block; }
+  #bt .p img { display: block; width: 100%; height: 100%; }
+  #bt .mouth { background: radial-gradient(ellipse at 50% 20%, #7a1f2c 0%, #3b0a12 55%, #1a0408 100%); border-radius: 0 0 50% 50% / 0 0 100% 100%; }
   .hide { display: none !important; }
 </style>
 </head>
@@ -101,6 +120,8 @@
   <div id="emojis"></div>
   <div id="photos"></div>
   <div id="spot"></div>
+  <div id="notice"></div>
+  <div id="bt"></div>
   <div id="vote"></div>
   <div id="flash"></div>
   <div id="qr" class="hide"><img alt="">SCAN TO JOIN THE CHAT</div>
@@ -182,12 +203,81 @@ function clearAll() {
   photoQueue = [];
   clearTimeout(photoTimer); showing = null;
   clearTimeout(spotTimer);
-  for (const id of ["chat", "emojis", "photos", "spot"]) $(id).replaceChildren();
+  for (const id of ["chat", "emojis", "photos", "spot", "notice"]) $(id).replaceChildren();
+}
+function addNotice(ev) {
+  const card = el("div", "note", ev.text);
+  $("notice").replaceChildren(card);
+  setTimeout(() => { card.classList.add("gone"); setTimeout(() => card.remove(), 700); }, (ev.secs || 12) * 1000);
 }
 function remove(id) {
   photoQueue = photoQueue.filter(p => p.id !== id);
   document.querySelectorAll('.msg[data-id="' + id + '"], .spot[data-id="' + id + '"]').forEach(e => e.remove());
   if (showing && showing.dataset.id === id) { showing.remove(); showing = null; nextPhoto(); }
+}
+
+// ── BT Jones: the jaw drops with the loudness of the voice, like the Audio Amplitude rig in the After Effects file ──
+let btMeta = null, btReady = null, btRig = null, btOut = 0, btRaf = 0, btSpeech = null, btOpen = 0;
+function btLoad() {
+  if (!btReady) btReady = fetch("/overlay/bt/bt.json").then(r => r.json()).then(m => {
+    btMeta = m;
+    const box = $("bt"); box.style.setProperty("--ar", m.w / m.h);
+    const part = (cls, r, src) => {
+      const d = el("div", "p " + cls);
+      d.style.cssText = "left:" + (100 * r.x / m.w) + "%;top:" + (100 * r.y / m.h) + "%;width:" + (100 * r.w / m.w) + "%;height:" + (100 * r.h / m.h) + "%";
+      if (src) { const i = new Image(); i.src = "/overlay/bt/" + src; i.draggable = false; d.append(i); }
+      box.append(d); return d;
+    };
+    const fillAt = { x: m.fill.x, y: m.head.y + m.head.h - 3, w: m.fill.w, h: 0 };    // starts under the head so the tilt never shows a seam
+    const mouthAt = { x: m.mouth.cx - m.mouth.w / 2, y: m.head.y + m.head.h - 1, w: m.mouth.w, h: 0 };
+    btRig = { body: part("body", m.body, "body.png"), fill: part("fill", fillAt, "fill.png"), mouth: part("mouth", mouthAt),
+              jaw: part("jaw", m.jaw, "jaw.png"), head: part("head", m.head, "head.png") };
+    btRig.fill.firstChild && (btRig.fill.firstChild.style.objectFit = "fill");
+  }).catch(() => { btReady = null; });
+  return btReady;
+}
+function btJaw(open) {                                  // open 0..1
+  if (!btRig) return;
+  const m = btMeta, d = open * m.drop;
+  btRig.jaw.style.top = (100 * (m.jaw.y + d) / m.h) + "%";
+  for (const k of ["fill", "mouth"]) btRig[k].style.height = (100 * (d + (k === "fill" ? 4 : 2)) / m.h) + "%";
+  btRig.mouth.style.opacity = open > .02 ? 1 : 0;
+  btRig.head.style.transform = "rotate(" + (-open * 1.2) + "deg)";
+  btRig.head.style.transformOrigin = "50% 100%";
+}
+function btFrame(now) {
+  btRaf = requestAnimationFrame(btFrame);
+  let target = 0;
+  if (btSpeech) {
+    const i = Math.floor((now - btSpeech.t0) / 1000 * btSpeech.fps - btSpeech.lag * btSpeech.fps);
+    if (i >= 0 && i < btSpeech.env.length) target = btSpeech.env[i] || 0;
+    else if (i >= btSpeech.env.length) btSpeech = null;
+  }
+  btOpen += (target - btOpen) * (target > btOpen ? .55 : .3);          // quick to open, a little slower to close
+  btJaw(btOpen);
+}
+async function btEvent(ev) {
+  await btLoad();
+  if (!btRig) return;
+  const box = $("bt");
+  if (ev.act === "in") {
+    clearTimeout(btOut);
+    if (!box.classList.contains("up")) {
+      box.className = ev.corner === "left" ? "left" : "right";
+      void box.offsetWidth; box.classList.add("up");
+    }
+    if (!btRaf) btRaf = requestAnimationFrame(btFrame);
+  } else if (ev.act === "speak") {
+    if (!box.classList.contains("up")) { box.className = ev.corner === "left" ? "left" : "right"; void box.offsetWidth; box.classList.add("up"); }
+    clearTimeout(btOut);
+    if (!btRaf) btRaf = requestAnimationFrame(btFrame);
+    btSpeech = { env: ev.env && ev.env.length ? ev.env : [0.7, 0.2, 0.8, 0.3].flatMap(v => [v, v, v]), fps: ev.fps || 30, lag: ev.lag || 0, t0: performance.now() };
+  } else if (ev.act === "out") {
+    btOut = setTimeout(() => {
+      box.classList.remove("up"); btSpeech = null;
+      setTimeout(() => { cancelAnimationFrame(btRaf); btRaf = 0; btOpen = 0; btJaw(0); }, 700);
+    }, 900);
+  }
 }
 function handle(ev) {
   if (ev.type === "clear") return clearAll();
@@ -199,8 +289,10 @@ function handle(ev) {
     return;
   }
   if (screen.hidden) return;
+  if (ev.type === "bt") return btEvent(ev);
   if (ev.type === "chat" && screen.chat) addChat(ev);
   else if (ev.type === "highlight" && screen.chat) addSpot(ev);
+  else if (ev.type === "notice") addNotice(ev);
   else if (ev.type === "emoji" && screen.emojis) addEmoji(ev);
   else if (ev.type === "photo" && screen.photos) {
     photoQueue.push(ev);

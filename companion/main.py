@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Dict, List, Optional
 
 import pairing
@@ -31,7 +31,7 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.5"
+APP_VERSION = "1.8.6"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -521,6 +521,32 @@ async def announce_texts():
 async def announce_set_text(req: AnnounceText):
     return announcer.set_text(req.name, req.text, req.silent)
 
+class TtsFile(BaseModel):
+    text: str = Field("", max_length=500)
+    voice: str = Field("Microsoft David", max_length=80)
+    path: str = Field("", max_length=600)
+
+@api.get("/tts/file")
+async def tts_file_get():
+    return {**announcer.get_tts_file(), "voices": await asyncio.to_thread(announcer.list_voices)}
+
+@api.put("/tts/file", dependencies=[Depends(require_admin)])
+async def tts_file_set(req: TtsFile):
+    return announcer.set_tts_file(req.text, req.voice, req.path)
+
+@api.post("/tts/preview", dependencies=[Depends(require_admin)])
+async def tts_preview(req: TtsFile):
+    """Listen to the text first, out of the announcer's chosen output."""
+    if not req.text.strip():
+        raise HTTPException(400, "Type the text to speak")
+    return await asyncio.to_thread(announcer.speak_with, req.text.strip(), req.voice)
+
+@api.post("/tts/make", dependencies=[Depends(require_admin)])
+async def tts_make(req: TtsFile):
+    """Speak the text and write it over the chosen .wav file (what REAPER plays for the venue's name, say)."""
+    announcer.set_tts_file(req.text, req.voice, req.path)
+    return await asyncio.to_thread(announcer.make_file, req.text, req.voice, req.path)
+
 @api.post("/announce/test", dependencies=[Depends(require_admin)])
 async def announce_test(req: AnnounceTest):
     """Say something now (even while the announcer is switched off) so the voice and output can be checked."""
@@ -870,6 +896,7 @@ def _transport():
 
 audience.hub.transport = _transport      # audience chat / emojis / photos for OBS (audience.py)
 audience.hub.regions = _region_names
+audience.hub.tracks = lambda: [t.get("name", "") for t in (read_bridge_state().get("tracks") or [])] if bridge_connected() else []
 
 # ── Static / SPA (no auth — app shell only, no data) ──────────────────────────
 def _bundled(filename):
@@ -944,7 +971,7 @@ async def serve_icon(filename: str):
 
 API_ROUTES = {"audience", "overlay", "audience-panel", "health", "projects", "regions", "transport", "play", "seek", "stop", "pause",
               "play-selected", "results-winner", "link-current-project", "current-project-path", "recent-projects",
-              "install-bridge", "tracks", "open-reaper", "setlists", "debug", "ws", "clients",
+              "install-bridge", "tracks", "tts", "open-reaper", "setlists", "debug", "ws", "clients",
               "manifest.json", "icons", "sw.js", "midi-devices", "midi-reset", "midi",
               "instructions", "config-status"}
 

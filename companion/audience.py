@@ -14,7 +14,7 @@ The only thing ever posted to Discord is a vote (votes.py): a numbered list of s
 typing a number. Nobody's messages are changed or deleted, except by "Delete all messages" in the controls: "Remove"
 and "Block" only concern what goes on screen, and a message deleted in Discord leaves the screen too.
 """
-import hashlib, io, json, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, io, json, math, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 import pairing
+import talk
 import video_window
 import votes
 
@@ -102,6 +103,24 @@ class DiscordError(Exception):
         self.status, self.retry_after, self.code = status, retry_after, code     # code: Discord's own error number
 
 
+def clean_reminders(raw) -> list:
+    """The saved reminders, made safe: [{id, kind: chat|screen, text, every (minutes), secs (screen only), enabled}]."""
+    out = []
+    for r in raw if isinstance(raw, list) else []:
+        if not isinstance(r, dict):
+            continue
+        text = str(r.get("text") or "").strip()[:500]
+        try:
+            every = max(1, min(720, int(r.get("every") or 10)))
+            secs = max(3, min(120, int(r.get("secs") or 12)))
+        except (TypeError, ValueError):
+            every, secs = 10, 12
+        out.append({"id": str(r.get("id") or uuid.uuid4().hex[:8])[:24],
+                    "kind": "screen" if r.get("kind") == "screen" else "chat",
+                    "text": text, "every": every, "secs": secs, "enabled": bool(r.get("enabled", True))})
+    return out[:20]
+
+
 def discord(token: str, path: str, body: Optional[dict] = None, method: Optional[str] = None):
     req = urllib.request.Request(
         API + path, method=method, data=None if body is None else json.dumps(body).encode(),
@@ -151,6 +170,10 @@ class Audience:
         self.wiping = {"running": False, "deleted": 0, "error": ""}     # "Delete all messages"
         self.regions = lambda: []                 # names of the REAPER project's regions: given by the app
         self.highlight_from = time.time()   # the next one is due this long after
+        self.talk = talk.Talk(self, discord, from_a_person)
+        self.tracks = lambda: []                  # names of the REAPER project's tracks: given by the app
+        self.rem_last = {}                  # reminder id -> when it last went out (or the timer started)
+        self.rem_error = ""
         self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
         self.downloads = ThreadPoolExecutor(max_workers=3)
@@ -180,6 +203,8 @@ class Audience:
                     "words": list(stored.get("words") or []), "blocked": dict(stored.get("blocked") or {}),
                     "screen": screen, "video_behind": bool(stored.get("video_behind")),
                     "open_vote": stored.get("open_vote"),        # to close it if the app is restarted mid-vote
+                    "reminders": clean_reminders(stored.get("reminders")),
+                    "talk": talk.normalize(stored.get("talk")),      # the private channel that is read out through REAPER
                 }
             return self._cfg
 
@@ -239,6 +264,37 @@ class Audience:
             self.emit({"type": "highlight", "id": key, "name": self.items[key]["name"], "parts": self.items[key]["parts"],
                        "secs": screen["highlight_secs"]})
         return True
+
+    # ── reminders: a message the bot posts in the channel, or a note that shows on the screen only, every so often ──
+    def send_reminder(self, r: dict) -> None:
+        """Sends one reminder now. Raises DiscordError when Discord won't take it."""
+        if r["kind"] == "chat":
+            cfg = self.cfg
+            discord(cfg["token"], f"/channels/{cfg['channel_id']}/messages",
+                    {"content": r["text"], "allowed_mentions": {"parse": []}})
+        else:
+            self.emit({"type": "notice", "id": f"rem-{r['id']}-{int(time.time())}", "text": r["text"], "secs": r["secs"]})
+
+    def reminders_due(self):
+        """Sends each switched-on reminder whose time has come (only while the show is open)."""
+        if not self.is_open():
+            return
+        now = time.time()
+        for r in self.cfg["reminders"]:
+            if not r["enabled"] or not r["text"]:
+                continue
+            last = self.rem_last.setdefault(r["id"], now)       # the timer starts when first seen
+            if now - last < r["every"] * 60:
+                continue
+            if r["kind"] == "screen" and (self.cfg["screen"]["hidden"] or self.votes.announcing()):
+                continue                                         # (try again in a moment)
+            self.rem_last[r["id"]] = now
+            try:
+                self.send_reminder(r)
+                self.rem_error = ""
+            except DiscordError as e:
+                self.rem_error = str(e)
+                print(f"audience reminder: {e}")
 
     def highlight_if_due(self):
         screen = self.cfg["screen"]
@@ -586,6 +642,7 @@ class Audience:
                 if self.configured():
                     self.poll_once()
                     self.highlight_if_due()
+                    self.reminders_due()
                     self.votes.watch(*self.transport())
                     self.votes.tick()
                     delay = 1.5 if self.is_open() or self.votes.running() else 5.0
@@ -688,6 +745,36 @@ class VideoChange(BaseModel):
     behind: bool
 
 
+class TalkSetup(BaseModel):
+    enabled: Optional[bool] = None
+    guild_id: Optional[str] = None
+    channel_id: Optional[str] = None                # "" clears it
+    track: Optional[str] = Field(None, max_length=80)
+    voice: Optional[str] = Field(None, max_length=80)
+    rate: Optional[float] = Field(None, ge=0.5, le=2.0)
+    volume: Optional[float] = Field(None, ge=0.0, le=1.0)
+    character: Optional[bool] = None                # BT Jones pops out on the screen while it is spoken
+    corner: Optional[Literal["left", "right"]] = None
+    lag: Optional[float] = Field(None, ge=-0.5, le=1.5)   # seconds: line the mouth up with what is heard
+
+
+class ReminderIn(BaseModel):
+    id: Optional[str] = None
+    kind: Literal["chat", "screen"] = "chat"
+    text: str = Field("", max_length=500)
+    every: int = Field(10, ge=1, le=720)            # minutes
+    secs: int = Field(12, ge=3, le=120)             # how long a screen note stays
+    enabled: bool = True
+
+
+class ReminderList(BaseModel):
+    reminders: List[ReminderIn] = Field(default_factory=list, max_length=20)
+
+
+class ReminderSend(BaseModel):
+    id: str
+
+
 class TokenSetup(BaseModel):
     token: str
 
@@ -747,6 +834,12 @@ def register(app, valid_token):
             return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote,
                     "join_url": hub.cfg["join_url"], "page": page_stamp}
 
+    @local.get("/overlay/bt/{name}")
+    def overlay_bt(name: str):
+        if name not in ("body.png", "head.png", "jaw.png", "fill.png", "bt.json"):
+            raise HTTPException(404)
+        return _ui(os.path.join("bt", name))
+
     @local.get("/overlay/media/{key}")
     def overlay_media(key: str):
         data = hub.media.get(key)
@@ -782,7 +875,10 @@ def register(app, valid_token):
                    "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "waiting": len(waiting),
                    "vote": hub.votes.snapshot(), "vote_error": hub.votes.error,
                    "video_behind": cfg["video_behind"], "local": is_local(request), "regions": hub.regions(),
-                   "wiping": hub.wiping, "channel_name": cfg["channel_name"]}
+                   "wiping": hub.wiping, "channel_name": cfg["channel_name"],
+                   "reminders": cfg["reminders"], "reminder_error": hub.rem_error,
+                   "talk": {**cfg["talk"], "error": hub.talk.error, "spoken": hub.talk.spoken},
+                   "tracks": hub.tracks()}
         if out["local"]:           # the bot token itself is never sent back
             out |= {"has_token": bool(cfg["token"]), "guild_id": cfg["guild_id"], "channel_id": cfg["channel_id"],
                     "overlay_url": f"http://127.0.0.1:{request.url.port or 80}/overlay"}
@@ -798,6 +894,7 @@ def register(app, valid_token):
             if change.open is not None:
                 if change.open and not hub.is_open():
                     hub.votes.new_show()                  # every marked song gets its vote again
+                    hub.rem_last.clear()                  # reminders count from the start of the show
                 hub.cfg["open_until"] = time.time() + OPEN_HOURS * 3600 if change.open else 0
                 hub.start_highlight_round()
             if change.words is not None:
@@ -818,6 +915,71 @@ def register(app, valid_token):
             threading.Thread(target=hub.votes.end, daemon=True).start()
             hub.wake.set()
         return {"status": "ok"}
+
+    @control.post("/talk", dependencies=[Depends(require_local)])
+    def set_talk(req: TalkSetup):
+        """The private voice channel: switch it on/off, pick its channel, the REAPER track and the voice."""
+        token = hub.cfg["token"]
+        new = dict(hub.cfg["talk"])
+        if req.channel_id is not None:
+            if not (req.guild_id and req.guild_id.isdigit() and req.channel_id.isdigit()):
+                new.update(guild_id="", channel_id="", channel_name="", private=None, enabled=False)
+            else:
+                chan = _ask(token, f"/channels/{req.channel_id}")
+                _ask(token, f"/channels/{req.channel_id}/messages?limit=1")          # can the bot read there?
+                if req.channel_id == hub.cfg["channel_id"]:
+                    raise HTTPException(400, "That is the live show channel: pick a different, private one.")
+                # private = the @everyone role (its id is the server's id) may not see it
+                hidden = any(o.get("id") == req.guild_id and int(o.get("deny") or 0) & 1024
+                             for o in chan.get("permission_overwrites") or [])
+                new.update(guild_id=req.guild_id, channel_id=req.channel_id, channel_name=chan.get("name", ""), private=hidden)
+        for k in ("enabled", "track", "voice", "rate", "volume", "character", "corner", "lag"):
+            v = getattr(req, k)
+            if v is not None:
+                new[k] = v
+        with hub.lock:
+            hub.cfg["talk"] = talk.normalize(new)
+            hub.save()
+        return {"status": "ok", "talk": hub.cfg["talk"]}
+
+    @control.post("/talk/preview", dependencies=[Depends(require_local)])
+    def talk_preview():
+        """Shows BT Jones talking on the screen for a few seconds (no sound, nothing goes to REAPER)."""
+        c = hub.cfg["talk"]
+        env = [round(abs(math.sin(i * 0.55)) * (0.35 + 0.65 * abs(math.sin(i * 0.17))), 2) if (i % 24) < 19 else 0.0
+               for i in range(30 * 5)]
+        hub.emit({"type": "bt", "act": "in", "corner": c["corner"]})
+        hub.emit({"type": "bt", "act": "speak", "corner": c["corner"], "env": env, "fps": 30, "lag": 0, "secs": 5, "text": "test"})
+        threading.Timer(6.5, lambda: hub.emit({"type": "bt", "act": "out", "corner": c["corner"]})).start()
+        return {"status": "ok"}
+
+    @control.get("/talk/voices", dependencies=[Depends(require_local)])
+    def talk_voices():
+        import announcer
+        return {"voices": announcer.list_voices()}
+
+    @control.post("/reminders")
+    def set_reminders(req: ReminderList):
+        with hub.lock:
+            hub.cfg["reminders"] = clean_reminders([r.model_dump() for r in req.reminders])
+            hub.rem_last.clear()                          # new timings start counting now
+            hub.save()
+        return {"status": "ok", "reminders": hub.cfg["reminders"]}
+
+    @control.post("/reminders/send")
+    def send_reminder_now(req: ReminderSend):
+        """The "Send now" button: one reminder goes out right away."""
+        r = next((r for r in hub.cfg["reminders"] if r["id"] == req.id), None)
+        if not r or not r["text"]:
+            raise HTTPException(404, "Write the message first")
+        if r["kind"] == "chat" and not hub.configured():
+            raise HTTPException(409, "Set up the Discord channel first")
+        try:
+            hub.send_reminder(r)
+        except DiscordError as e:
+            raise HTTPException(502, str(e))
+        hub.rem_last[r["id"]] = time.time()
+        return {"status": "sent"}
 
     @control.post("/video")
     def video(change: VideoChange):
@@ -999,3 +1161,4 @@ def register(app, valid_token):
     app.include_router(local)
     app.include_router(control)
     threading.Thread(target=hub.poll_forever, daemon=True).start()
+    hub.talk.start()
