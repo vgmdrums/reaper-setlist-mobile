@@ -1220,6 +1220,38 @@ function ampToDb(amp) {
 // -6 dBFS threshold: 10^(-6/20) ≈ 0.5012
 const CLICK_THRESHOLD = Math.pow(10, -6 / 20);
 
+// The green "now playing" light. With a click track chosen it blinks on each click that track actually plays (so it follows
+// the real tempo, tempo changes and all); otherwise, or if that track goes quiet, it blinks on every quarter note of the project.
+const STAGE_COLLAPSE_KEY = "stageCollapseAll";
+
+function PlayingDot({ playing, beat, clickLevel }) {
+  const [n, setN] = useState(0);
+  const [alive, setAlive] = useState(false);       // a click was heard lately
+  const prevRef = useRef(0), litRef = useRef(false), lastEdge = useRef(0);
+  const hasClick = clickLevel !== undefined;
+  useEffect(() => {
+    const cur = clickLevel || 0;
+    const on = cur > CLICK_THRESHOLD && cur >= prevRef.current;     // rising edge: one click
+    if (on && !litRef.current) { lastEdge.current = Date.now(); setN(x => x + 1); setAlive(true); }
+    litRef.current = on; prevRef.current = cur;
+  }, [clickLevel]);
+  useEffect(() => {
+    if (!playing || !hasClick) { setAlive(false); return undefined; }
+    lastEdge.current = 0;
+    const t = setInterval(() => { if (Date.now() - lastEdge.current > 2500) setAlive(false); }, 500);
+    return () => clearInterval(t);
+  }, [playing, hasClick]);
+  const byClick = playing && hasClick && alive;
+  const haveBeat = playing && beat.bpm > 0 && beat.qn != null;
+  const beatSecs = haveBeat ? Math.min(0.6, (60 / beat.bpm) * 0.9) : 0.5;
+  const key = byClick ? `c${n}` : haveBeat ? `b${Math.floor(beat.qn)}` : (playing ? "loop" : "off");
+  const flashing = byClick || haveBeat;
+  return <span key={key}
+    className={`mstage-live-dot${playing ? (flashing ? " on" : " on loop") : ""}`}
+    style={{ "--beat": `${byClick ? 0.3 : beatSecs}s` }}
+    aria-label={playing ? "Playing" : "Not playing"} />;
+}
+
 function ClickFlash({ level, stage }) {
   const prevRef = useRef(0);
   const cur = level || 0;
@@ -1725,36 +1757,56 @@ function VoiceFileSettings() {
   }, []);
   if (!f) return <p className="sd-hint">{msg.text || "Loading…"}</p>;
   const voices = f.voices?.length ? f.voices : [f.voice];
-  const body = () => JSON.stringify({ text: f.text, voice: f.voice, path: f.path });
-  function run(what) {
+  const setSlot = (slot, patch) => setF(cur => ({ ...cur, [slot]: { ...cur[slot], ...patch } }));
+  const call = (what, slot) => fetch(`${API}/tts/${what}`, { method: what === "file" ? "PUT" : "POST", headers: jsonHeaders,
+    body: JSON.stringify({ slot, text: f[slot].text, voice: f.voice, path: f[slot].path }) })
+    .then(r => (r.ok ? r.json() : r.json().then(d => Promise.reject(d.detail || r.status))));
+  const fail = e => setMsg({ text: e === 403 || e === 401 ? "Only the admin device can do that." : String(e), bad: true });
+  function preview(slot) {
     setBusy(true); setMsg({ text: "", bad: false });
-    fetch(`${API}/tts/${what}`, { method: what === "file" ? "PUT" : "POST", headers: jsonHeaders, body: body() })
-      .then(r => (r.ok ? r.json() : r.json().then(d => Promise.reject(d.detail || r.status))))
-      .then(d => setMsg({ text: what === "preview" ? (d.ok === false ? `Could not play it: ${d.msg}` : "Playing…") : d.msg, bad: d.ok === false }))
-      .catch(e => setMsg({ text: e === 403 || e === 401 ? "Only the admin device can do that." : String(e), bad: true }))
-      .finally(() => setBusy(false));
+    call("preview", slot).then(d => setMsg({ text: d.ok === false ? `Could not play it: ${d.msg}` : "Playing…", bad: d.ok === false })).catch(fail).finally(() => setBusy(false));
   }
+  async function make(slots) {
+    setBusy(true); setMsg({ text: "", bad: false });
+    const lines = []; let bad = false;
+    for (const slot of slots) {
+      try { const d = await call("make", slot); lines.push(`${slot === "city" ? "City" : "Venue"}: ${d.msg}`); bad = bad || d.ok === false; }
+      catch (e) { fail(e); setBusy(false); return; }
+    }
+    setMsg({ text: lines.join("  ·  "), bad }); setBusy(false);
+  }
+  const ready = slot => f[slot].text.trim() && f[slot].path.trim();
+  const block = (slot, title, example) => (<div className="ann-block" key={slot}>
+    <div className="ann-row"><b>{title}</b></div>
+    <div className="ann-row"><span>Text</span>
+      <input type="text" className="ann-input" value={f[slot].text} maxLength={500} placeholder={example}
+        aria-label={`${title} text to speak`} onChange={e => setSlot(slot, { text: e.target.value })} /></div>
+    <div className="ann-row"><span>File to replace</span>
+      <input type="text" className="ann-input" value={f[slot].path} spellCheck={false} placeholder={f[slot].suggest || `C:\\path\\to\\bt_jones_${slot}.wav`}
+        aria-label={`${title} file to replace`} onChange={e => setSlot(slot, { path: e.target.value })} />
+      {!f[slot].path && f[slot].suggest && <button className="aud-open-btn" onClick={() => setSlot(slot, { path: f[slot].suggest })}>Use the project's</button>}</div>
+    <div className="ann-actions">
+      <button className="aud-open-btn" disabled={busy || !f[slot].text.trim()} onClick={() => preview(slot)}>Listen first</button>
+      <button className="aud-open-btn" disabled={busy || !ready(slot)} onClick={() => make([slot])}>Create {slot} file</button>
+    </div>
+  </div>);
   return (<>
     <p className="sd-hint">
-      Turns text into a spoken .wav and writes it over a file you pick, for something in REAPER that should change from gig
-      to gig (the venue's name). The file keeps its format, so REAPER just plays the new words.
+      Do these two first at every show. Each turns its text into a spoken .wav and writes it over a file in REAPER (the city's
+      name, the venue's name). The file keeps its format, so REAPER just plays the new words.
     </p>
-    <div className="ann-row"><span>Text</span>
-      <input type="text" className="ann-input" value={f.text} maxLength={500} placeholder="e.g. Live from the Rusty Anchor Tavern"
-        aria-label="Text to speak" onChange={e => setF({ ...f, text: e.target.value })} /></div>
     <div className="ann-row"><span>Voice</span>
       <select value={f.voice} onChange={e => setF({ ...f, voice: e.target.value })} aria-label="Voice file voice">
         {voices.map(v => <option key={v} value={v}>{v}</option>)}
       </select></div>
-    <div className="ann-row"><span>File to replace</span>
-      <input type="text" className="ann-input" value={f.path} spellCheck={false} placeholder="C:\path\to\venue-name.wav"
-        aria-label="File to replace" onChange={e => setF({ ...f, path: e.target.value })} /></div>
+    {block("city", "CITY", "e.g. Providence")}
+    {block("venue", "VENUE", "e.g. The Rusty Anchor Tavern")}
     <div className="ann-actions">
-      <button className="aud-open-btn" disabled={busy || !f.text.trim()} onClick={() => run("preview")}>Listen first</button>
-      <button className="aud-open-btn" disabled={busy || !f.text.trim() || !f.path.trim()} onClick={() => run("make")}>Create and replace the file</button>
+      <button className="aud-open-btn" disabled={busy || !(ready("city") || ready("venue"))}
+        onClick={() => make(["city", "venue"].filter(ready))}>Create both files</button>
       {msg.text && <span className={"sd-hint" + (msg.bad ? " ann-bad" : "")}>{msg.text}</span>}
     </div>
-    <p className="sd-hint">“Listen first” plays through the announcer's output above. The original file is copied to the app's backup folder the first time it is replaced. Must be a .wav; the path is on the PC running the companion.</p>
+    <p className="sd-hint">“Listen first” plays through the announcer's output above. The original file is copied to the app's backup folder the first time it is replaced. Must be a .wav; the path is on the PC running the companion. Your text and paths are remembered for next time.</p>
   </>);
 }
 
@@ -2100,7 +2152,7 @@ function MobileStageView({
   activeSetlist, setlistItems, playbackItems,
   currentIndex, currentChildIndex, currentSubIndex, currentSubChild, focusedIndex, focusedSCItemId, focusedNestedItemId,
   isPlaying, position, stageElapsed, stageTotalTime,
-  stageCollapsed, toggleStageCollapsed, getLiveItem,
+  stageCollapsed, toggleStageCollapsed, getLiveItem, onCollapseAll, onExpandAll,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
   playItem, clickTrackIdx, mainTrackIdx, trackPeaks, canControl,
   onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, beat, companionVersion, onSheetViewerChange, settings, vote,
@@ -2331,11 +2383,10 @@ function MobileStageView({
     return { name, hasSheet: sheetsFor(name).length > 0 };
   })();
 
-  // Tap-once-to-select, tap-again-to-play — mobile.html's exact row behavior;
-  // there's no double-tap gesture to lean on like the desktop mouse UI does.
+  // A tap on a row only ever SELECTS it. Playing happens from the play button, or by picking a key command's number
+  // (the number keys, or the on-screen pad); never from tapping or double-tapping a row.
   function tapLeaf(pbIdx, item, childIndex, isFocused, focus, folder) {
-    if (isFocused) playItem(folder || item, pbIdx, childIndex);
-    else focus();
+    focus();
   }
 
   function renderRow(item, pbIdx, { sub = false, kcNum = null, folder = null, inChoice = null } = {}) {
@@ -2354,21 +2405,21 @@ function MobileStageView({
     const progress = isCurrent && isPlaying && sdur > 0 && !item.isContainer      // (a section shows it on its song)
       ? Math.max(0, Math.min(1, (position - (song.start || 0)) / sdur)) : 0;
     const tap = inChoice
-      ? () => {
-          if (isFocused) playItem(inChoice.folder, inChoice.pbIdx, inChoice.choiceIdx, true, true, inChoice.sub, inChoice.subChild ?? -1);
-          else { setFocusedNestedItemId(item.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
-        }
+      ? () => { setFocusedNestedItemId(item.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
       : () => tapLeaf(pbIdx, item, sub ? kcNum : -1, isFocused, () => {
           if (sub) { setFocusedNestedItemId(item.id); setFocusedIndex(-1); }
           else { setFocusedIndex(pbIdx); }
           setFocusedSCItemId(null);
         }, folder);
+    const choiceNum = sub && kcNum != null ? kcNum + 1 : (inChoice && inChoice.subChild >= 0 ? inChoice.subChild + 1 : null);
     const cls = "mstage-row" + (sub ? " sub" : "")
       + (isCurrent && isFocused ? " sel-play" : isCurrent ? " playing" : isFocused ? " selected" : "");
     return (
       <div key={item.id} data-row-id={item.id} className={cls} onClick={tap}>
-        <span className="mstage-dot" style={{ background: live.color }} />
-        {inChoice && inChoice.subChild >= 0 && <span className="mstage-subnum">{inChoice.subChild + 1}</span>}
+        {/* the choices of a key command are numbered (that is the key to press); everything else keeps its colour dot */}
+        {choiceNum != null
+          ? <span className="mstage-choicenum" title={`Press ${choiceNum}`}>{choiceNum}</span>
+          : <span className="mstage-dot" style={{ background: live.color }} />}
         <span className="mstage-name">{live.name}</span>
         {item.infiniteLoop && <span className="mstage-flag loop">∞</span>}
         {item.isContainer && <span className="mstage-flag">▶ {sequence(item).length}</span>}
@@ -2469,6 +2520,21 @@ function MobileStageView({
       )}
 
       <div className="mstage-body">
+      {(() => {
+        const secs = sections(setlistItems);
+        if (!secs.length) return null;
+        // "all shut" is what you can see: every top-level section closed (what is inside them is out of sight)
+        const top = setlistItems.filter(x => x.isContainer && !x.disabled);
+        const allShut = top.length ? top.every(x => stageCollapsed.has(x.id)) : secs.every(x => stageCollapsed.has(x.id));
+        return (
+          <div className="mstage-listbar">
+            <button className="mstage-collapse-all" onClick={allShut ? onExpandAll : onCollapseAll}
+              title={allShut ? "Open every section" : "Close every section"}>
+              {allShut ? "▼ Expand all" : "▶ Collapse all"}
+            </button>
+          </div>
+        );
+      })()}
       <div className="mstage-list" ref={stageListRef}>
         {!activeSetlist ? (
           <div className="mstage-empty">No setlist loaded</div>
@@ -2515,16 +2581,7 @@ function MobileStageView({
           <div className="mstage-sel-lbl">NOW PLAYING{selContainer ? ` · ${selContainer}` : ""}</div>
           <div className="mstage-sel-namerow">
             {/* green and flashing while this song is playing; a quiet grey dot otherwise, so the name never shifts */}
-            {(() => {
-              // On each quarter note the dot remounts (new key) and plays one flash that fades over the beat;
-              // with no tempo from the bridge (an older one) it just flashes steadily.
-              const haveBeat = selPlaying && beat.bpm > 0 && beat.qn != null;
-              const beatSecs = haveBeat ? Math.min(0.6, (60 / beat.bpm) * 0.9) : 0.5;
-              return <span key={haveBeat ? `b${Math.floor(beat.qn)}` : (selPlaying ? "loop" : "off")}
-                className={`mstage-live-dot${selPlaying ? (haveBeat ? " on" : " on loop") : ""}`}
-                style={{ "--beat": `${beatSecs}s` }}
-                aria-label={selPlaying ? "Playing" : "Not playing"} />;
-            })()}
+            <PlayingDot playing={selPlaying} beat={beat} clickLevel={clickLevel} />
             <div className={`mstage-sel-name${selPlaying ? " playing" : ""}`}>{selName}</div>
           </div>
           {/* Always one row of chips, so the bar (and the song name) never changes size
@@ -3219,11 +3276,14 @@ export default function App() {
       return next;
     });
   }
+  // The Collapse all / Expand all button on the Stage view; what was chosen last is what the next setlist opens with.
   function collapseAllStage() {
     setStageCollapsed(new Set(sections(setlistItems).map(i => i.id)));
+    try { localStorage.setItem(STAGE_COLLAPSE_KEY, "collapsed"); } catch { /* private mode */ }
   }
   function expandAllStage() {
     setStageCollapsed(new Set());
+    try { localStorage.setItem(STAGE_COLLAPSE_KEY, "expanded"); } catch { /* private mode */ }
   }
 
   function toggleKeycommand(itemId) {
@@ -4065,7 +4125,9 @@ export default function App() {
       setClickTrackIdx(activeSetlist.clickTrackIdx ?? -1);
       setMainTrackIdx(activeSetlist.mainTrackIdx  ?? -1);
       setAutoAdvance(activeSetlist.autoAdvance ?? true);
-      setStageCollapsed(new Set(activeSetlist.items.filter(i => i.isContainer).map(i => i.id)));
+      let last = "collapsed";
+      try { last = localStorage.getItem(STAGE_COLLAPSE_KEY) || "collapsed"; } catch { /* private mode */ }
+      setStageCollapsed(last === "expanded" ? new Set() : new Set(activeSetlist.items.filter(i => i.isContainer).map(i => i.id)));
     }
   }, [activeSetlistId]);
 
@@ -4730,6 +4792,7 @@ export default function App() {
           focusedIndex={focusedIndex} focusedSCItemId={focusedSCItemId} focusedNestedItemId={focusedNestedItemId}
           isPlaying={isPlaying} position={position} stageElapsed={stageElapsed} stageTotalTime={stageTotalTime}
           stageCollapsed={stageCollapsed} toggleStageCollapsed={toggleStageCollapsed} getLiveItem={getLiveItem}
+          onCollapseAll={collapseAllStage} onExpandAll={expandAllStage}
           setFocusedIndex={setFocusedIndex} setFocusedSCItemId={setFocusedSCItemId} setFocusedNestedItemId={setFocusedNestedItemId}
           playItem={playItem} clickTrackIdx={clickTrackIdx} mainTrackIdx={mainTrackIdx} trackPeaks={trackPeaks}
           canControl={canControl}

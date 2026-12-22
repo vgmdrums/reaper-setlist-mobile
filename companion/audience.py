@@ -103,6 +103,9 @@ class DiscordError(Exception):
         self.status, self.retry_after, self.code = status, retry_after, code     # code: Discord's own error number
 
 
+REMINDER_HEAD = "# LAME GENIE from THE STAGE says -"
+
+
 def clean_reminders(raw) -> list:
     """The saved reminders, made safe: [{id, kind: chat|screen, text, every (minutes), secs (screen only), enabled}]."""
     out = []
@@ -278,8 +281,12 @@ class Audience:
         """Sends one reminder now. Raises DiscordError when Discord won't take it."""
         if r["kind"] == "chat":
             cfg = self.cfg
+            # every reminder goes out under the same fun, bold heading
+            # laid out like the vote message: a big heading, then the words in large type
+            words = [f"## {ln.strip()}" for ln in r["text"].splitlines() if ln.strip()]
+            body = "\n".join([REMINDER_HEAD, ""] + words)
             discord(cfg["token"], f"/channels/{cfg['channel_id']}/messages",
-                    {"content": r["text"], "allowed_mentions": {"parse": []}})
+                    {"content": body[:2000], "allowed_mentions": {"parse": []}})
         else:
             self.emit({"type": "notice", "id": f"rem-{r['id']}-{int(time.time())}", "text": r["text"], "secs": r["secs"]})
 
@@ -962,7 +969,7 @@ def register(app, valid_token):
                for i in range(30 * 5)]
         hub.emit({"type": "bt", "act": "in", "corner": c["corner"], "size": c["size"]})
         def talk_now():
-            hub.emit({"type": "bt", "act": "speak", "corner": c["corner"], "size": c["size"], "env": env, "fps": 30, "lag": 0, "secs": 5, "text": "test"})
+            hub.emit({"type": "bt", "act": "speak", "corner": c["corner"], "size": c["size"], "env": env, "fps": 30, "lag": 0, "secs": 5, "text": "Hello Lame Genie fans! Welcome to the show, make some noise!"})
         threading.Timer(c["lead"], talk_now).start()
         threading.Timer(c["lead"] + 6.5, lambda: hub.emit({"type": "bt", "act": "out", "corner": c["corner"], "size": c["size"]})).start()
         return {"status": "ok"}

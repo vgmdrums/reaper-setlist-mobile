@@ -1,11 +1,11 @@
 """
-Genius SetList Mobile — Companion (Windows tray app)
+Genius SetList Mobile â€” Companion (Windows tray app)
 Talks to REAPER via a Lua file bridge (genius_bridge.lua), same mechanism as
 the original Genius SetList desktop app. Serves the mobile-optimized React
 frontend and a REST/WebSocket API over the machine's Wi-Fi/LAN address so an
 Android phone (native WebView shell) can reach it from the same access point.
 
-No REAPER HTTP API, no reapy — the bridge writes state to genius_state.json
+No REAPER HTTP API, no reapy â€” the bridge writes state to genius_state.json
 and reads commands from genius_cmd.json in REAPER's resource path.
 
 SETUP (one time, in REAPER):
@@ -31,18 +31,18 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.7"
+APP_VERSION = "1.8.8"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
-# an update the bridge has to be restarted in REAPER — the page says so while it reports less.
+# an update the bridge has to be restarted in REAPER â€” the page says so while it reports less.
 BRIDGE_VERSION = 12
 
-# ── Bridge file paths ─────────────────────────────────────────────────────────
+# â”€â”€ Bridge file paths â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def get_reaper_resource_path() -> str:
     """Find Reaper's resource path (where reaper.ini lives)."""
     # Lets a test copy (or a second REAPER install) use its own folder instead
-    # of whatever the registry says — nothing it does can then reach the real one.
+    # of whatever the registry says â€” nothing it does can then reach the real one.
     override = os.environ.get("GENIUS_REAPER_RESOURCE")
     if override:
         return override
@@ -76,7 +76,7 @@ else:
 print(f"  State file: {STATE_FILE}")
 print(f"  Bridge script: {BRIDGE_SCRIPT}")
 
-# ── Bridge state reader ───────────────────────────────────────────────────────
+# â”€â”€ Bridge state reader â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 _state_cache = {}
 _state_mtime = 0.0
 
@@ -95,7 +95,7 @@ def read_bridge_state() -> dict:
         pass
     return _state_cache
 
-# ── Bridge event log ──────────────────────────────────────────────────────────
+# â”€â”€ Bridge event log â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Connection drops and changes of which bridge copy is writing the state file go to bridge_events.log
 # (next to the setlists), so an intermittent "REAPER not connected" / "restart the bridge" can be traced.
 def _bridge_log_path() -> str:
@@ -128,7 +128,7 @@ def _bridge_monitor():
         except Exception:
             pass
 
-# ── REAPER's video window in OBS (video_window.py) ───────────────────────────
+# â”€â”€ REAPER's video window in OBS (video_window.py) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def _video_window_loop():
     while True:
         try:
@@ -198,7 +198,7 @@ def install_bridge() -> dict:
         log.append(f"FAIL: {e}")
         return {"success": False, "log": log}
 
-    log.append("Bridge is running — sending quit command to release file lock...")
+    log.append("Bridge is running â€” sending quit command to release file lock...")
     if not send_command(action=0) or True:
         pass
     try:
@@ -217,13 +217,13 @@ def install_bridge() -> dict:
     try:
         shutil.copy2(BRIDGE_SCRIPT, dest)
         log.append(f"OK: Bridge terminated and updated at: {dest}")
-        log.append("IMPORTANT: restart it — Actions > Run ReaScript > genius_bridge.lua")
+        log.append("IMPORTANT: restart it â€” Actions > Run ReaScript > genius_bridge.lua")
         return {"success": True, "log": log, "script_path": dest, "needs_restart": True}
     except OSError as e:
         log.append(f"FAIL after termination: {e}")
         return {"success": False, "log": log}
 
-# ── Static path (built frontend) ──────────────────────────────────────────────
+# â”€â”€ Static path (built frontend) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def get_static_path():
     if getattr(sys, "frozen", False):
         return os.path.join(sys._MEIPASS, "static")
@@ -231,18 +231,18 @@ def get_static_path():
 
 STATIC_PATH = get_static_path()
 
-# ── Setlist persistence (in %APPDATA%\GeniusSetListMobile, survives reinstalls) ──
+# â”€â”€ Setlist persistence (in %APPDATA%\GeniusSetListMobile, survives reinstalls) â”€â”€
 def get_setlists_path() -> str:
     return os.path.join(pairing.get_config_dir(), "genius_setlists.json")
 
-# ── FastAPI ───────────────────────────────────────────────────────────────────
+# â”€â”€ FastAPI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 app = FastAPI(title="Genius SetList Mobile", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-# ── Auth ──────────────────────────────────────────────────────────────────────
+# â”€â”€ Auth â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Pairing (host/port/token) is handed to the phone once, in answer to the pairing
-# phrase the tray app displays (see start_discovery_server) — there is no
+# phrase the tray app displays (see start_discovery_server) â€” there is no
 # unauthenticated Wi-Fi-reachable endpoint that reveals the token.
 # Every real API route (REST + WS) requires it; the static app shell (index
 # .html/js/css/manifest) does not, since it carries no data and the WebView's
@@ -261,14 +261,14 @@ async def require_admin(x_device_id: Optional[str] = Header(None, alias="X-Devic
     """Guards structural-edit endpoints (saving setlists) so a non-admin
     device can't bypass the frontend's Edit-mode gate by calling the API
     directly. Playback/transport endpoints are intentionally NOT gated the
-    same way — see require_transport_control below. No admin assigned yet
-    means nobody can edit — see pairing.get_admin_device_ids()."""
+    same way â€” see require_transport_control below. No admin assigned yet
+    means nobody can edit â€” see pairing.get_admin_device_ids()."""
     if x_device_id not in pairing.get_admin_device_ids():
         raise HTTPException(403, "Only an admin device can edit setlists")
 
 # Each open WebSocket is a "session". A transport command carries its session id and how long the session had been
 # open (on the phone's clock) when it was sent. A command from a session that has since ended (the phone dropped off
-# Wi-Fi and its request was held up on the way), or one that took more than a few seconds to arrive, is refused —
+# Wi-Fi and its request was held up on the way), or one that took more than a few seconds to arrive, is refused â€”
 # so nothing a disconnected device did gets replayed all at once when it reconnects.
 _ws_sessions: Dict[str, dict] = {}      # session id -> {"t0": monotonic start, "device": device id}
 STALE_COMMAND_SECONDS = 4.0
@@ -289,16 +289,16 @@ async def require_transport_control(x_device_id: Optional[str] = Header(None, al
                                     x_session: Optional[str] = Header(None, alias="X-Session"),
                                     x_session_age: Optional[str] = Header(None, alias="X-Session-Age")):
     """Guards play/stop/seek/etc. A device can be locked to view-only in
-    Stage view (tray: uncheck 'Play/Stop') independently of admin status —
+    Stage view (tray: uncheck 'Play/Stop') independently of admin status â€”
     admins are always exempt from this specific restriction."""
     if _command_is_stale(x_session, x_session_age):
-        raise HTTPException(409, "Stale command from a disconnected session — ignored")
+        raise HTTPException(409, "Stale command from a disconnected session â€” ignored")
     if not pairing.can_control_playback(x_device_id):
         raise HTTPException(403, "This device doesn't have playback control")
 
 api = APIRouter(dependencies=[Depends(require_token)])
 
-# ── Connected-client tracking (shown in the tray status window) ──────────────
+# â”€â”€ Connected-client tracking (shown in the tray status window) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 class ConnectionManager:
     def __init__(self):
         self.connections: List[dict] = []  # [{"ws":..., "label":..., "device_id":..., "connected_at":...}]
@@ -321,7 +321,7 @@ class ConnectionManager:
             self.disconnect(ws)
 
     async def broadcast_roles(self):
-        """Tell every connected device its current isAdmin/canControl —
+        """Tell every connected device its current isAdmin/canControl â€”
         called on connect and whenever the tray changes either one, so a
         role change takes effect live without needing a reconnect."""
         admin_ids = pairing.get_admin_device_ids()
@@ -367,7 +367,7 @@ class MidiSendCCRequest(BaseModel):
     value: int = 127
     channel: int = 0
 
-# ── API ───────────────────────────────────────────────────────────────────────
+# â”€â”€ API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 @api.get("/version")
 async def version():
     """What the web app shows in its footer, so it's obvious which companion a
@@ -384,7 +384,7 @@ async def health():
         if not os.path.exists(STATE_FILE):
             issues.append("Bridge not running. The Lua bridge script needs to be loaded in Reaper.")
         else:
-            issues.append("Bridge state file is stale — is genius_bridge.lua still running in Reaper?")
+            issues.append("Bridge state file is stale â€” is genius_bridge.lua still running in Reaper?")
         issues.append("In Reaper: Actions > Load ReaScript > genius_bridge.lua > Run")
     return {
         "reaper_connected": connected,
@@ -487,7 +487,7 @@ def _region_name(start: float, end: float) -> str:
     return next((r.get("name") or "" for r in state.get("regions", [])
                  if abs(r.get("start", -1) - start) < 0.05 and abs(r.get("end", -1) - end) < 0.05), "")
 
-# ── Announcer: the song's name said aloud in a Windows voice (announcer.py) ──
+# â”€â”€ Announcer: the song's name said aloud in a Windows voice (announcer.py) â”€â”€
 class AnnounceConfig(BaseModel):
     enabled: Optional[bool] = None
     voice: Optional[str] = None
@@ -522,6 +522,7 @@ async def announce_set_text(req: AnnounceText):
     return announcer.set_text(req.name, req.text, req.silent)
 
 class TtsFile(BaseModel):
+    slot: str = Field("venue", max_length=10)           # "city" or "venue"
     text: str = Field("", max_length=500)
     voice: str = Field("Microsoft David", max_length=80)
     path: str = Field("", max_length=600)
@@ -532,7 +533,7 @@ async def tts_file_get():
 
 @api.put("/tts/file", dependencies=[Depends(require_admin)])
 async def tts_file_set(req: TtsFile):
-    return announcer.set_tts_file(req.text, req.voice, req.path)
+    return announcer.set_tts_file(req.slot, req.text, req.voice, req.path)
 
 @api.post("/tts/preview", dependencies=[Depends(require_admin)])
 async def tts_preview(req: TtsFile):
@@ -544,7 +545,7 @@ async def tts_preview(req: TtsFile):
 @api.post("/tts/make", dependencies=[Depends(require_admin)])
 async def tts_make(req: TtsFile):
     """Speak the text and write it over the chosen .wav file (what REAPER plays for the venue's name, say)."""
-    announcer.set_tts_file(req.text, req.voice, req.path)
+    announcer.set_tts_file(req.slot, req.text, req.voice, req.path)
     return await asyncio.to_thread(announcer.make_file, req.text, req.voice, req.path)
 
 @api.post("/announce/test", dependencies=[Depends(require_admin)])
@@ -680,7 +681,7 @@ async def link_current_project():
     """Replaces the old desktop app's native file-browse dialog (not available
     headless): link a setlist to whatever project REAPER currently has open."""
     if not bridge_connected():
-        raise HTTPException(400, "REAPER bridge not connected — open a project in REAPER first.")
+        raise HTTPException(400, "REAPER bridge not connected â€” open a project in REAPER first.")
     state = read_bridge_state()
     path = state.get("proj_path", "")
     if not path:
@@ -712,7 +713,7 @@ async def open_reaper_app():
                 raise HTTPException(500, str(e))
     raise HTTPException(404, "Reaper not found. Please launch it manually.")
 
-# ── Sheet music (PDF charts named after a region) ─────────────────────────────
+# â”€â”€ Sheet music (PDF charts named after a region) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 @api.get("/sheet-music")
 def sheet_music_list():
     """The PDFs next to the open REAPER project that are named after one of its
@@ -739,7 +740,7 @@ def sheet_music_page(file: str, n: int = 0, scale: float = 2.0, v: int = 0):
     except Exception as e:
         raise HTTPException(422, f"Couldn't read that PDF ({e})")
     # `v` is the file's modified time (from /sheet-music), so a URL that carries it
-    # never changes meaning — safe for a client to keep for good.
+    # never changes meaning â€” safe for a client to keep for good.
     cache = "private, max-age=31536000, immutable" if v else "private, max-age=300"
     return Response(content=png, media_type="image/png", headers={"Cache-Control": cache})
 
@@ -765,7 +766,7 @@ async def save_setlists(req: SaveSetlistsRequest, x_device_id: Optional[str] = H
     try:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(req.setlists, f, indent=2, ensure_ascii=False)
-        # Setlists live on this PC, not on any one phone — every connected
+        # Setlists live on this PC, not on any one phone â€” every connected
         # device (the admin included, so two admin sessions stay in sync too)
         # gets told to re-fetch. by_device_id lets the saving device ignore
         # its own echo instead of clobbering an in-progress local edit.
@@ -791,7 +792,7 @@ async def debug_bridge():
 async def clients():
     return manager.list_clients()
 
-# ── WebSocket ─────────────────────────────────────────────────────────────────
+# â”€â”€ WebSocket â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 @app.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device: Optional[str] = "phone",
                        device_id: Optional[str] = None):
@@ -800,7 +801,7 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
         return
 
     device_id = device_id or ""
-    # Remember this device (name + last-seen) regardless of admin status —
+    # Remember this device (name + last-seen) regardless of admin status â€”
     # the tray's device list is built from this history, not just who's
     # currently online, so admin can be assigned to a device that isn't
     # connected at that exact moment.
@@ -898,19 +899,19 @@ audience.hub.transport = _transport      # audience chat / emojis / photos for O
 audience.hub.regions = _region_names
 audience.hub.tracks = lambda: [t.get("name", "") for t in (read_bridge_state().get("tracks") or [])] if bridge_connected() else []
 
-# ── Static / SPA (no auth — app shell only, no data) ──────────────────────────
+# â”€â”€ Static / SPA (no auth â€” app shell only, no data) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def _bundled(filename):
     if getattr(sys, "frozen", False):
         return os.path.join(sys._MEIPASS, filename)
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
 
-# ── USB pairing (no phrase needed) ────────────────────────────────────────────
+# â”€â”€ USB pairing (no phrase needed) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # A phone plugged in with USB debugging already has a tunnel to this PC (see
 # usb_tether_loop), so it can ask for its pairing info directly instead of
 # typing a phrase. This hands out the token, so it's deliberately narrow:
-#  * only loopback callers — the tunnel reaches us as 127.0.0.1, a phone on the
+#  * only loopback callers â€” the tunnel reaches us as 127.0.0.1, a phone on the
 #    Wi-Fi arrives from its own address and is refused (it still pairs by phrase);
-#  * never anything carrying a browser's Origin / Sec-Fetch-* headers — a web
+#  * never anything carrying a browser's Origin / Sec-Fetch-* headers â€” a web
 #    page open on this PC can reach 127.0.0.1 too, and CORS here is wide open,
 #    so refusing browser-originated requests is what keeps it from reading this;
 #  * only a 127.0.0.1/localhost Host header, against DNS-rebinding;
@@ -977,7 +978,7 @@ API_ROUTES = {"audience", "overlay", "audience-panel", "health", "projects", "re
 
 class _HashedAssets(StaticFiles):
     """Everything under /static is named after its content (main.<hash>.js), so
-    a given URL never changes and can be cached for good — while the HTML shell
+    a given URL never changes and can be cached for good â€” while the HTML shell
     that points at those names must NOT be (see spa() below)."""
     def file_response(self, *args, **kwargs):
         response = super().file_response(*args, **kwargs)
@@ -995,16 +996,16 @@ if os.path.isdir(STATIC_PATH):
         idx = os.path.join(STATIC_PATH, "index.html")
         # no-cache = "ask the server every time" (the shell is ~1 KB, so that's
         # cheap). Without it a phone's WebView may keep reusing an old copy of this
-        # page — and so the old JS bundle it names — long after the companion has
+        # page â€” and so the old JS bundle it names â€” long after the companion has
         # been updated.
         return FileResponse(idx, headers={"Cache-Control": "no-cache"}) if os.path.exists(idx) else {"error": "frontend not built"}
 
-# ── Server lifecycle ──────────────────────────────────────────────────────────
+# â”€â”€ Server lifecycle â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 _server_loop: Optional[asyncio.AbstractEventLoop] = None
 _server_error: Optional[Exception] = None
 
 def start_server():
-    """Runs on a daemon thread — an unhandled exception here (e.g. the port
+    """Runs on a daemon thread â€” an unhandled exception here (e.g. the port
     is already held by a leftover instance) would otherwise just die silently:
     daemon threads print their traceback to stderr and vanish, and this is a
     windowed (no console) build, so stderr goes nowhere the user can see.
@@ -1017,7 +1018,7 @@ def start_server():
         _server_loop = asyncio.get_running_loop()
         # log_config=None: a windowed (no-console) build has no real
         # sys.stdout/stderr for uvicorn's default logging.config.dictConfig()
-        # to attach a formatter to — it raises "Unable to configure
+        # to attach a formatter to â€” it raises "Unable to configure
         # formatter 'default'" and the whole server never starts. Skipping
         # uvicorn's own logging setup avoids that codepath entirely; nothing
         # here depends on uvicorn's console log formatting anyway.
@@ -1041,7 +1042,7 @@ def wait_for_server(port, timeout=10):
 
 def start_discovery_server():
     """Answers the phone's 'who has this pairing phrase' broadcast with this
-    machine's real {host, port, token} — the phrase is only a way to find the
+    machine's real {host, port, token} â€” the phrase is only a way to find the
     right PC on the Wi-Fi network, not the session credential itself."""
     import socket as _socket
     sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
@@ -1049,7 +1050,7 @@ def start_discovery_server():
     try:
         sock.bind(("0.0.0.0", pairing.DISCOVERY_PORT))
     except OSError as e:
-        print(f"  Warning: pairing-phrase discovery disabled — {e}")
+        print(f"  Warning: pairing-phrase discovery disabled â€” {e}")
         return
     while True:
         try:
@@ -1065,7 +1066,7 @@ def start_discovery_server():
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             continue
 
-# ── Update check ──────────────────────────────────────────────────────────────
+# â”€â”€ Update check â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 _latest_update: Optional[dict] = None  # {"version": str, "url": str} once a newer release is found
 
 def _version_tuple(v: str):
@@ -1077,8 +1078,8 @@ def _version_tuple(v: str):
 
 def _check_for_update_once() -> bool:
     """One GitHub Releases API hit, no auth needed (public repo). Returns
-    whether the check itself succeeded — distinct from whether an update was
-    found — so a manual "Check for Updates" click can tell the user "you're
+    whether the check itself succeeded â€” distinct from whether an update was
+    found â€” so a manual "Check for Updates" click can tell the user "you're
     up to date" apart from "couldn't reach GitHub"."""
     global _latest_update
     try:
@@ -1096,11 +1097,11 @@ def _check_for_update_once() -> bool:
             _latest_update = None
         return True
     except Exception:
-        return False  # _latest_update stays whatever it was — a transient failure shouldn't clear a real result
+        return False  # _latest_update stays whatever it was â€” a transient failure shouldn't clear a real result
 
 def update_check_loop():
     """Runs for the life of the app: checks immediately at startup, then every
-    few hours — "when it has an internet connection" isn't an event this app
+    few hours â€” "when it has an internet connection" isn't an event this app
     can observe directly on Windows without extra dependencies, so periodic
     retry stands in for it (a failed check is silent and just tries again)."""
     while True:
@@ -1111,15 +1112,15 @@ def get_update_for_tray() -> dict:
     return {"current_version": APP_VERSION, "update": _latest_update}
 
 def check_for_update_now_for_tray() -> dict:
-    """The tray's manual "Check for Updates" button — same lookup as the
+    """The tray's manual "Check for Updates" button â€” same lookup as the
     background loop, just synchronous and on demand."""
     ok = _check_for_update_once()
     result = get_update_for_tray()
     result["checked_ok"] = ok
     return result
 
-# ── USB tethering (adb reverse) ───────────────────────────────────────────────
-# Fully automatic — no button, no setup. Whenever an Android phone with USB
+# â”€â”€ USB tethering (adb reverse) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# Fully automatic â€” no button, no setup. Whenever an Android phone with USB
 # debugging enabled is plugged in, this keeps `adb reverse tcp:PORT tcp:PORT`
 # alive so the phone's own 127.0.0.1:PORT forwards over the USB cable to this
 # machine. The Android app (MainActivity.kt) tries 127.0.0.1 first on every
@@ -1144,7 +1145,7 @@ def _bundled_adb() -> Optional[str]:
     leaves its server daemon running after this app exits, and a daemon whose
     exe sits in the temp dir would stop PyInstaller deleting that dir at exit
     (and be at a new path every launch). Files are copied only when missing or
-    a different size — an adb.exe still held open by a daemon from an earlier
+    a different size â€” an adb.exe still held open by a daemon from an earlier
     launch just keeps being used as-is."""
     import shutil
     src = _bundled("adb")
@@ -1167,7 +1168,7 @@ def _bundled_adb() -> Optional[str]:
 
 def _find_adb() -> Optional[str]:
     """A system adb first (PATH, then common Android SDK locations) so this app
-    never fights an existing adb server of a different version — adb kills and
+    never fights an existing adb server of a different version â€” adb kills and
     restarts any server whose version doesn't match the client's. Falls back
     to the copy bundled in the exe; None means adb is genuinely unavailable."""
     import shutil
@@ -1196,14 +1197,14 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def _ensure_adb_server(adb: str):
     """Starting the adb server for the first time via a captured-output call
-    like `adb devices` can hang subprocess.run() indefinitely on Windows —
+    like `adb devices` can hang subprocess.run() indefinitely on Windows â€”
     adb spawns its server as a detached grandchild that can end up holding
     the parent call's stdout pipe open forever, so the timeout never fires
     (reproduced: a captured `adb devices` left an orphaned adb.exe running
     and never returned even past its own timeout). Starting the server on
     its own first, fully detached and with output thrown away rather than
     piped, avoids creating that stuck pipe in the first place; every call
-    after this one is a fast client→already-running-server round trip."""
+    after this one is a fast clientâ†’already-running-server round trip."""
     global _adb_server_started_for
     if _adb_server_started_for == adb:
         return
@@ -1252,16 +1253,16 @@ def usb_tether_loop():
                         last_error = (r.stderr or r.stdout).strip()
                 if tunneled:
                     _usb_status = {"state": "active", "message":
-                                   f"⚡ USB tether active — {tunneled} device{'s' if tunneled != 1 else ''} connected over the cable"}
+                                   f"âš¡ USB tether active â€” {tunneled} device{'s' if tunneled != 1 else ''} connected over the cable"}
                 elif ready:
                     _usb_status = {"state": "error", "message":
                                    f"USB: couldn't set up the tunnel ({last_error or 'unknown error'})"}
                 elif any(state == "unauthorized" for _, state in devices):
                     _usb_status = {"state": "unauthorized", "message":
-                                   "USB: device found — tap \"Allow USB debugging\" on its screen"}
+                                   "USB: device found â€” tap \"Allow USB debugging\" on its screen"}
                 elif devices:
                     _usb_status = {"state": "offline", "message":
-                                   "USB: device is offline — unplug and replug the cable"}
+                                   "USB: device is offline â€” unplug and replug the cable"}
                 else:
                     _usb_status = {"state": "no_device", "message":
                                    "USB: no phone or tablet detected (cable, USB debugging, or driver)"}
@@ -1272,19 +1273,19 @@ def usb_tether_loop():
 def get_usb_status_for_tray() -> dict:
     return dict(_usb_status)
 
-# ── "Is the setlist's project actually open in REAPER?" ───────────────────────
+# â”€â”€ "Is the setlist's project actually open in REAPER?" â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # The app used to open the setlist's project in REAPER by itself (on load, on
 # connect, on switching setlists). Now it only TELLS the person at the PC: a
 # tray notification naming what to open, plus a standing line in the tray
 # window in case the toast is missed or suppressed (Focus Assist, etc.).
 PROJECT_WATCH_INTERVAL = 2      # seconds between checks
-PROJECT_MISMATCH_GRACE = 6      # must stay wrong this long before notifying —
+PROJECT_MISMATCH_GRACE = 6      # must stay wrong this long before notifying â€”
                                 # REAPER's bridge comes up before its project
                                 # finishes loading, and switching projects
                                 # passes through briefly-wrong states
 
 def _norm_path(p: str) -> str:
-    """Comparable form of a Windows path: slashes, case and '..' normalized —
+    """Comparable form of a Windows path: slashes, case and '..' normalized â€”
     the setlist's stored path and REAPER's reported one needn't match
     character for character to be the same file."""
     return os.path.normcase(os.path.normpath(p.strip())) if p and p.strip() else ""
@@ -1293,7 +1294,7 @@ def _active_setlist() -> Optional[dict]:
     """The setlist the show is using, as best the server can tell. It has no
     UI state of its own (what's open lives in each device's app), so this is
     the one most recently created or loaded: loading stamps lastUsed, a new
-    one has createdAt — the same recency the app itself opens on at startup."""
+    one has createdAt â€” the same recency the app itself opens on at startup."""
     try:
         with open(get_setlists_path(), "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -1303,7 +1304,7 @@ def _active_setlist() -> Optional[dict]:
     return max(lists, key=lambda s: max(s.get("lastUsed") or 0, s.get("createdAt") or 0), default=None)
 
 def get_project_mismatch() -> Optional[dict]:
-    """None when the right project is open — or when there's nothing to
+    """None when the right project is open â€” or when there's nothing to
     compare: REAPER isn't connected (then there's no 'current project' to
     check; the tray already says so), or the setlist isn't linked to a
     project. Otherwise what's wanted vs. what's open."""
@@ -1335,7 +1336,7 @@ def project_watch_loop(notify):
     """Runs for the life of the app; notify(title, message) shows the tray
     toast. Notifies once per distinct wrong-project situation (a different
     setlist, or a different project open, counts as new) and again if it
-    gets fixed and then goes wrong later — not every few seconds."""
+    gets fixed and then goes wrong later â€” not every few seconds."""
     notified_key = pending_key = None
     pending_since = 0.0
     while True:
@@ -1374,17 +1375,17 @@ def get_network_error_for_tray() -> str:
 
 def get_local_url_for_tray() -> str:
     """The tray's "Plan B" link: opens this same app directly on this PC via
-    localhost, bypassing Wi-Fi/LAN entirely — a fallback control surface for
+    localhost, bypassing Wi-Fi/LAN entirely â€” a fallback control surface for
     when the phone can't reach the companion over the network."""
     return f"http://127.0.0.1:{PORT}/?token={pairing.get_or_create_token()}"
 
 def get_clients_for_tray() -> list:
     """Every device that's ever connected (named, persistent history), not
-    just who's online right now — so the tray can assign admin to a device
+    just who's online right now â€” so the tray can assign admin to a device
     that happens to be offline at the moment. Any number can be admin.
 
     One row per real device: ids that share a name (the same phone over Wi-Fi
-    and over USB, say) are listed once, online if ANY of them is connected —
+    and over USB, say) are listed once, online if ANY of them is connected â€”
     see pairing.get_device_groups()."""
     admin_ids = pairing.get_admin_device_ids()
     online_ids = {c["device_id"] for c in manager.connections if c["device_id"]}
@@ -1414,7 +1415,7 @@ def set_transport_control_for_tray(device_id: str, can_control: bool):
         asyncio.run_coroutine_threadsafe(manager.broadcast_roles(), _server_loop)
 
 def remove_device_for_tray(device_id: str):
-    """Called from the tray's device-list remove button — just tidies the
+    """Called from the tray's device-list remove button â€” just tidies the
     history list; doesn't kick an already-connected session."""
     pairing.remove_device(device_id)
 
@@ -1425,7 +1426,7 @@ def set_phrase_for_tray(phrase: str) -> str:
     return pairing.set_phrase(phrase)
 
 def ensure_autostart():
-    """Create a Startup-folder shortcut so the companion launches at login — no admin
+    """Create a Startup-folder shortcut so the companion launches at login â€” no admin
     elevation needed, unlike the old exe's scheduled-task approach. Safe to call on every
     launch. An existing shortcut is left alone, with one exception: the installed exe
     repoints it when it targets something else (typically a dev checkout's python.exe +
@@ -1443,7 +1444,7 @@ def ensure_autostart():
             cur = shell.CreateShortCut(shortcut_path)
             if os.path.normcase(cur.TargetPath) == os.path.normcase(sys.executable) and not cur.Arguments:
                 return
-            print(f"  Auto-start shortcut pointed at {cur.TargetPath} {cur.Arguments} — repointing it here")
+            print(f"  Auto-start shortcut pointed at {cur.TargetPath} {cur.Arguments} â€” repointing it here")
         target = sys.executable
         args = "" if frozen else f'"{os.path.abspath(__file__)}"'
         workdir = os.path.dirname(os.path.abspath(sys.executable if frozen else __file__))
@@ -1461,7 +1462,7 @@ def ensure_autostart():
 
 # REAPER runs Scripts/__startup.lua every time it starts, so a few lines there start the
 # bridge with REAPER (instead of Actions > Run ReaScript by hand each session). Only the
-# marked block is ours — anything else already in the file is left untouched. The bridge's
+# marked block is ours â€” anything else already in the file is left untouched. The bridge's
 # own heartbeat guard makes a second start (say, the registered action as well) a no-op.
 _BRIDGE_STARTUP_BEGIN = "-- >>> Genius SetList Mobile (managed by the companion app) >>>"
 _BRIDGE_STARTUP_END = "-- <<< Genius SetList Mobile <<<"
@@ -1504,7 +1505,7 @@ def _firewall_rule_exists() -> bool:
         )
         return "No rules match" not in r.stdout
     except Exception:
-        return True  # can't tell — fail open rather than nag with a UAC prompt every launch
+        return True  # can't tell â€” fail open rather than nag with a UAC prompt every launch
 
 def _create_firewall_rules() -> bool:
     """Adds inbound allow rules for the API port (TCP) and the pairing-phrase
@@ -1527,18 +1528,18 @@ def _create_firewall_rules() -> bool:
 
 def request_firewall_access():
     """A fresh install (any machine) shouldn't need the phone to fail to
-    connect before anyone realizes it's blocked — so ask Windows to let this
+    connect before anyone realizes it's blocked â€” so ask Windows to let this
     exe through, once, right at startup. Creating the rule needs admin
     rights this normal-user process doesn't have; rather than elevate the
     WHOLE app (which would mean a UAC prompt on every single launch, tray
     app or not), this re-invokes ONLY a narrow "--create-firewall-rule" mode
-    of itself via os.startfile's "runas" operation — one UAC prompt, a few
+    of itself via os.startfile's "runas" operation â€” one UAC prompt, a few
     seconds, then that helper exits and this process continues unelevated
     exactly as before. Declining the prompt just means asking again next
     launch, same as today's silent block.
 
     Uses os.startfile() rather than raw ShellExecuteW via ctypes: the latter
-    hung indefinitely in testing — the "runas" verb goes through COM to talk
+    hung indefinitely in testing â€” the "runas" verb goes through COM to talk
     to the elevation UI, and a calling thread with no message loop can block
     waiting for that COM call to unblock. os.startfile's C implementation
     doesn't have that problem. Still run from a background thread (see
@@ -1554,20 +1555,20 @@ def request_firewall_access():
 
 if __name__ == "__main__":
     if "--create-firewall-rule" in sys.argv:
-        # The elevated helper re-invocation described above — do the one
+        # The elevated helper re-invocation described above â€” do the one
         # privileged thing and exit immediately, no server, no tray icon.
         _create_firewall_rules()
         sys.exit(0)
 
     print(f"\n{'='*55}")
-    print(f"  Genius SetList Mobile — companion, port {PORT}")
+    print(f"  Genius SetList Mobile â€” companion, port {PORT}")
     print(f"  Interface: Lua file bridge")
     print(f"  Resource path: {REAPER_RESOURCE}")
     print(f"{'='*55}\n")
 
     ensure_autostart()
     # On a real machine ShellExecuteW's "runas" should return immediately
-    # after handing off to the elevation UI — but that UAC/secure-desktop
+    # after handing off to the elevation UI â€” but that UAC/secure-desktop
     # handoff turned out to hang indefinitely in this dev sandbox, and
     # blocking main() on it would mean a bad interaction on someone's actual
     # machine takes the whole app down with it, not just the one-time
@@ -1588,15 +1589,15 @@ if __name__ == "__main__":
     threading.Thread(target=start_server, daemon=True).start()
     if not wait_for_server(PORT):
         # Continuing here would show a tray icon that looks fine but has no
-        # working server behind it — every request (including "Launch Local
+        # working server behind it â€” every request (including "Launch Local
         # App") would just fail to connect with no clue why.
         detail = str(_server_error) if _server_error else "Timed out waiting for the local server to start."
         # Only the port-already-taken case is actually "another copy is
-        # running" — anything else (a startup exception in the server
+        # running" â€” anything else (a startup exception in the server
         # itself, like a bad logging/config setup) needs different guidance,
         # so don't guess a cause the error text doesn't support.
         if "address" in detail.lower() or "10048" in detail or "in use" in detail.lower():
-            hint = "This usually means another copy is already running — check your\nsystem tray (click the ^ arrow to see hidden icons) before\nlaunching this again."
+            hint = "This usually means another copy is already running â€” check your\nsystem tray (click the ^ arrow to see hidden icons) before\nlaunching this again."
         else:
             hint = "This looks like a startup error rather than a conflicting instance.\nTry reinstalling the latest version; if it keeps happening, save this\nexact message to report it."
         msg = f"Genius SetList Mobile couldn't start its local server.\n\n{detail}\n\n{hint}"
@@ -1608,7 +1609,7 @@ if __name__ == "__main__":
             pass
         sys.exit(1)
     threading.Thread(target=start_discovery_server, daemon=True).start()
-    print(f"  Server ready on 0.0.0.0:{PORT} — starting tray icon\n")
+    print(f"  Server ready on 0.0.0.0:{PORT} â€” starting tray icon\n")
 
     from tray import TrayApp
 

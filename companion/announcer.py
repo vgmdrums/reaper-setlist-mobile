@@ -491,16 +491,46 @@ def speak_with(text: str, voice: str, rate: float = 1.0) -> dict:
 
 # ── A voice file: the text, spoken, written over a .wav that REAPER uses (the venue's name, say) ──
 
+TTS_SLOTS = ("city", "venue")
+
+
+def _suggest_path(slot: str) -> str:
+    """Where this show's file probably is: bt_jones_<slot>.wav in the open project's media folder, if it is there."""
+    try:
+        proj = (bridge_state() or {}).get("proj_path") or ""
+        if proj:
+            cand = os.path.join(os.path.dirname(proj), "media", f"bt_jones_{slot}.wav")
+            if os.path.isfile(cand):
+                return os.path.normpath(cand)
+    except Exception:
+        pass
+    return ""
+
+
 def get_tts_file() -> dict:
-    d = _load().get("tts_file")
-    d = d if isinstance(d, dict) else {}
-    return {"text": str(d.get("text") or ""), "voice": str(d.get("voice") or "Microsoft David"),
-            "path": str(d.get("path") or "")}
-
-
-def set_tts_file(text: str, voice: str, path: str) -> dict:
+    """Two voice files, done first at every show: the city and the venue. Each has its own text and the .wav it replaces."""
     data = _load()
-    data["tts_file"] = {"text": (text or "").strip()[:500], "voice": voice or "Microsoft David", "path": (path or "").strip().strip('"')}
+    d = data.get("tts_files")
+    if not isinstance(d, dict):                       # (one file, from v1.8.6: it was the venue)
+        old = data.get("tts_file") if isinstance(data.get("tts_file"), dict) else {}
+        d = {"voice": old.get("voice"), "venue": {"text": old.get("text"), "path": old.get("path")}}
+    out = {"voice": str(d.get("voice") or "Microsoft David")}
+    for slot in TTS_SLOTS:
+        v = d.get(slot) if isinstance(d.get(slot), dict) else {}
+        out[slot] = {"text": str(v.get("text") or ""), "path": str(v.get("path") or ""), "suggest": _suggest_path(slot)}
+    return out
+
+
+def set_tts_file(slot: str, text: str, voice: str, path: str) -> dict:
+    if slot not in TTS_SLOTS:
+        return get_tts_file()
+    cur = get_tts_file()
+    data = _load()
+    files = {"voice": voice or cur["voice"]}
+    for k in TTS_SLOTS:
+        files[k] = {"text": cur[k]["text"], "path": cur[k]["path"]}
+    files[slot] = {"text": (text or "").strip()[:500], "path": (path or "").strip().strip('"')}
+    data["tts_files"] = files
     _save(data)
     return get_tts_file()
 

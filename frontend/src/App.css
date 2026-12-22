@@ -2322,3 +2322,18 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 /* sub-choices: the choices of a folder inside a choice */
 .mstage-subnum { min-width: 18px; text-align: center; font-weight: 700; opacity: .75; margin-right: 4px; }
 .ann-bad { color: #ff8a8a; }
+
+.ann-block { margin: 10px 0 4px; padding: 8px 0 4px; border-top: 1px solid rgba(255, 255, 255, .08); }
+.ann-block > .ann-row:first-child b { letter-spacing: .12em; color: var(--pink, #ec4899); }
+
+/* Stage view: one button to close or open every section */
+.mstage-listbar { display: flex; justify-content: flex-end; padding: 6px 12px 2px; background: var(--bg); }
+.mstage-collapse-all { font: inherit; font-size: calc(13px * var(--list-zoom, 1)); font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--text2); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+.mstage-collapse-all:active { background: var(--bg2, rgba(255, 255, 255, .06)); color: var(--text); }
+
+/* Stage view: the choices of a key command carry their number (the key to press) instead of a colour dot */
+.mstage-choicenum { flex-shrink: 0; min-width: calc(26px * var(--list-zoom, 1)); height: calc(26px * var(--list-zoom, 1)); padding: 0 4px; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; background: #fff; color: #14101c;
+  font-size: calc(16px * var(--list-zoom, 1)); font-weight: 900; line-height: 1; }
+.mstage-row.playing .mstage-choicenum, .mstage-row.sel-play .mstage-choicenum { background: var(--green, #22c55e); }

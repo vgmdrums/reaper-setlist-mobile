@@ -19,6 +19,9 @@
   .warn { border-color: var(--red); color: #ff9d9d; }
   .pick { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 16px; }
   .pick select { width: auto; flex: 0 0 180px; min-height: 44px; }
+  .pick input[type=range] { flex: 0 0 180px; accent-color: #ec4899; }
+  .pick input[type=number] { flex: 0 0 84px; min-height: 44px; box-sizing: border-box; }
+  .pick #talkSizeVal { margin-left: auto; padding-right: 10px; color: var(--muted, #9a93a8); }
   .corners { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .corners button.on { background: var(--pink); border-color: var(--pink); color: #fff; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -52,7 +55,7 @@
   .rem .remrow > * { min-height: 44px; }
   .rem select { width: auto; flex: 1 1 150px; }
   .rem .remtext { min-height: 70px; resize: vertical; }
-  .rem input[type=number] { width: 84px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .pick input[type=number], .rem input[type=number] { width: 84px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
   .rem .remrow button { flex: 1 1 100px; }
   .hide { display: none !important; }
   #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: #fff; color: #111; padding: 10px 16px; border-radius: 8px; font-weight: 700; max-width: 92vw; }
@@ -178,14 +181,14 @@
     <p class="hint warnText hide" id="talkError"></p>
     <label class="check"><input type="checkbox" id="talkOn"><b>Read this channel out</b></label>
     <label class="pick">Channel <select id="talkChannel"></select></label>
-    <label class="pick">REAPER track <input type="text" id="talkTrack" list="trackList" placeholder="Announcer" style="width:180px"></label>
-    <datalist id="trackList"></datalist>
+    <label class="pick">REAPER track <select id="talkTrack"></select></label>
     <label class="pick">Voice <select id="talkVoice"></select></label>
     <label class="check"><input type="checkbox" id="talkChar"><b>BT Jones pops out on the screen and talks along</b></label>
     <label class="pick">Corner <select id="talkCorner"><option value="right">Bottom right</option><option value="left">Bottom left</option></select></label>
-    <label class="pick">Size <input type="range" id="talkSize" min="0.5" max="2.5" step="0.1" style="width:160px"> <span id="talkSizeVal"></span></label>
-    <label class="pick">Time before talking <input type="number" id="talkLead" step="0.5" min="0" max="10" style="width:70px"> s</label>
-    <label class="pick">Mouth timing <input type="number" id="talkLag" step="0.05" min="-0.5" max="1.5" style="width:70px"> s <button id="talkBt">Show BT Jones</button></label>
+    <label class="pick">Size <span id="talkSizeVal"></span><input type="range" id="talkSize" min="0.5" max="2.5" step="0.1"></label>
+    <label class="pick">Time before talking (seconds) <input type="number" id="talkLead" step="0.5" min="0" max="10"></label>
+    <label class="pick">Mouth timing (seconds) <input type="number" id="talkLag" step="0.05" min="-0.5" max="1.5"></label>
+    <div class="row"><button id="talkBt">Show BT Jones on the screen</button></div>
     <p class="hint">Time before talking: how long BT is on screen before the voice starts. Mouth timing: if his mouth moves before you hear the voice, raise it a little (0.2 is a good start). "Show BT Jones" tries him on the screen for 5 seconds, without any sound.</p>
     <p class="hint">The track must exist in the open REAPER project (it plays through that track's fader, FX and routing; needs the SWS extension). <span id="talkCount"></span></p>
   </section>
@@ -351,8 +354,18 @@ function renderTalk(s) {
   if (!s.local || !s.talk) return;
   const t = s.talk;
   $("talkOn").checked = !!t.enabled;
-  if (document.activeElement !== $("talkTrack")) $("talkTrack").value = t.track || "";
-  $("trackList").replaceChildren(...(s.tracks || []).map(n => { const o = document.createElement("option"); o.value = n; return o; }));
+  if (document.activeElement !== $("talkTrack")) {          // a dropdown of the tracks in the open REAPER project
+    const names = [...new Set(s.tracks || [])], cur = t.track || "";
+    const sig = names.join("\n") + "|" + cur;
+    if ($("talkTrack").dataset.sig !== sig) {
+      $("talkTrack").dataset.sig = sig;
+      const opts = names.map(n => new Option(n, n));
+      if (cur && !names.includes(cur)) opts.unshift(new Option(cur + (names.length ? " (not in the project)" : " (REAPER not connected)"), cur));
+      if (!opts.length) opts.push(new Option("No tracks yet: open REAPER", ""));
+      $("talkTrack").replaceChildren(...opts);
+      $("talkTrack").value = cur || (names[0] || "");
+    }
+  }
   if (document.activeElement !== $("talkChannel") && t.channel_id) $("talkChannel").value = t.guild_id + ":" + t.channel_id;
   $("talkPublic").classList.toggle("hide", t.private !== false);
   $("talkError").textContent = t.error ? "The last message wasn't played: " + t.error : "";
@@ -376,6 +389,7 @@ function renderTalk(s) {
 let reminders = [], remDirty = false, remSaveTimer = 0;
 function renderReminders(list) {
   if (remDirty || document.activeElement?.closest?.("#reminders")) return;     // don't rebuild while typing
+  if (JSON.stringify(list) === JSON.stringify(reminders) && $("reminders").children.length === list.length) return;   // nothing new
   reminders = list.map(r => ({ ...r }));
   drawReminders();
 }
@@ -399,11 +413,12 @@ function drawReminders() {
     row2.append(lblE, every, lblM);
     if (r.kind === "screen") { const l1 = document.createElement("span"); l1.textContent = "· stays"; const l2 = document.createElement("span"); l2.textContent = "seconds"; row2.append(l1, secs, l2); }
     const now = document.createElement("button"); now.textContent = "Send now";
+    now.disabled = !r.text.trim(); now.title = now.disabled ? "Write the message first" : "";
     const del = document.createElement("button"); del.textContent = "Remove"; del.className = "warn";
     const row3 = document.createElement("div"); row3.className = "remrow"; row3.append(now, del);
     const change = fn => () => { fn(); remDirty = true; clearTimeout(remSaveTimer); remSaveTimer = setTimeout(saveReminders, 700); };
     kind.onchange = change(() => { r.kind = kind.value; drawReminders(); });
-    text.oninput = change(() => { r.text = text.value; });
+    text.oninput = change(() => { r.text = text.value; now.disabled = !r.text.trim(); now.title = now.disabled ? "Write the message first" : ""; });
     every.oninput = change(() => { r.every = Number(every.value) || 10; });
     secs.oninput = change(() => { r.secs = Number(secs.value) || 12; });
     on.onchange = change(() => { r.enabled = on.checked; });
@@ -445,10 +460,15 @@ async function findChannels(s) {
     $("addBot").href = d.add_bot_url; $("addBot").classList.remove("hide");
   } catch (e) { toast(e.message); }
 }
-let timer = 0;
+let timer = 0, lastFieldTouch = 0;
+// A phone's dropdown opens its list outside the page, so the page thinks nothing is focused and would rebuild the list
+// under your finger: so for a few seconds after touching a field, the page just leaves its fields alone.
+document.addEventListener("pointerdown", e => { if (e.target.closest && e.target.closest("select, input, textarea, label")) lastFieldTouch = Date.now(); }, true);
+document.addEventListener("focusin", e => { if (e.target.matches && e.target.matches("select, input, textarea")) lastFieldTouch = Date.now(); }, true);
+document.addEventListener("change", () => { lastFieldTouch = Date.now(); }, true);
 async function refresh() {
   clearTimeout(timer);
-  try { state = await (await api("/status")).json(); render(state); }
+  try { state = await (await api("/status")).json(); if (Date.now() - lastFieldTouch > 6000) render(state); }
   catch (e) { $("status").className = "status error"; $("message").textContent = e.message; }
   timer = setTimeout(refresh, 1500);
 }
@@ -458,7 +478,7 @@ $("talkChannel").onchange = () => {
   const [g, c] = $("talkChannel").value.split(":");
   $("talkChannel").blur(); send("/talk", { guild_id: g || "", channel_id: c || "" }, "Saved");
 };
-$("talkTrack").onchange = () => send("/talk", { track: $("talkTrack").value.trim() || "Announcer" }, "Saved");
+$("talkTrack").onchange = () => { const v = $("talkTrack").value; $("talkTrack").blur(); if (v) send("/talk", { track: v }, "Saved"); };
 $("talkChar").onchange = () => send("/talk", { character: $("talkChar").checked }, "Saved");
 $("talkCorner").onchange = () => { $("talkCorner").blur(); send("/talk", { corner: $("talkCorner").value }, "Saved"); };
 $("talkSize").onchange = () => send("/talk", { size: parseFloat($("talkSize").value) || 1 }, "Saved");
