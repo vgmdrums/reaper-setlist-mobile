@@ -32,7 +32,7 @@ import sequencer
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.13.0"
+APP_VERSION = "1.13.1"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -985,6 +985,8 @@ async def clients():
     return manager.list_clients()
 
 # â”€â”€ WebSocket â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+TRANSPORT_HEARTBEAT = 0.25      # a screen hears from the PC at least this often (it warns after 4 s of silence)
+
 @app.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device: Optional[str] = "phone",
                        device_id: Optional[str] = None):
@@ -1008,7 +1010,15 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
     last_connected = None
     last_region_sig = None
     last_proj_sig = None
-    slow_tick = 0
+    slow_at = time.perf_counter()
+    sent, sent_at = None, 0.0
+
+    async def transport(msg):
+        nonlocal sent, sent_at
+        now = time.perf_counter()
+        if msg != sent or now - sent_at >= TRANSPORT_HEARTBEAT:
+            sent, sent_at = msg, now
+            await websocket.send_json(msg)
 
     try:
         ok = bridge_connected()
@@ -1019,7 +1029,7 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
                                    "canControl": _is_admin or (bool(device_id) and pairing.can_control_playback(device_id))})
         await websocket.send_json({k: v for k, v in _last_playback.items() if k not in ("position", "is_playing", "ended")})
         while True:
-            await asyncio.sleep(0.008)
+            await asyncio.sleep(0.01)
             ok = bridge_connected()
 
             if ok != last_connected:
@@ -1028,12 +1038,12 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
                 if ok:
                     await websocket.send_json({"type": "regions_changed"})
                     await websocket.send_json({"type": "projects_changed"})
-                slow_tick = 0
+                slow_at, sent = time.perf_counter(), None
                 continue
 
             if not ok:
-                await websocket.send_json({"type": "transport", "reaper_connected": False,
-                                           "is_playing": False, "position": 0.0})
+                await transport({"type": "transport", "reaper_connected": False,
+                                 "is_playing": False, "position": 0.0})
                 continue
 
             state = await loop.run_in_executor(None, read_bridge_state)
@@ -1047,16 +1057,15 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
                     if r.get("start", -1) <= position < r.get("end", 0):
                         active_region_id = r.get("id")
                         break
-            await websocket.send_json({"type": "transport", "reaper_connected": True,
-                                       "is_playing": is_playing, "position": position,
-                                       "peaks": peaks, "region_id": active_region_id,
-                                       "bridge_version": state.get("bridge_version", 0),
-                                       "bridge_latest": BRIDGE_VERSION,
-                                       "qn": state.get("qn"), "bpm": state.get("bpm")})
+            await transport({"type": "transport", "reaper_connected": True,
+                             "is_playing": is_playing, "position": position,
+                             "peaks": peaks, "region_id": active_region_id,
+                             "bridge_version": state.get("bridge_version", 0),
+                             "bridge_latest": BRIDGE_VERSION,
+                             "qn": state.get("qn"), "bpm": state.get("bpm")})
 
-            slow_tick += 1
-            if slow_tick >= 62:
-                slow_tick = 0
+            if time.perf_counter() - slow_at >= 0.5:
+                slow_at = time.perf_counter()
 
                 regions = state.get("regions", [])
                 region_sig = tuple((r.get("name"), r.get("start"), r.get("end")) for r in regions)
@@ -1075,8 +1084,12 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
                 await websocket.send_json({"type": "midi_devices", "devices": midi_devices})
 
     except WebSocketDisconnect:
-        manager.disconnect(websocket)
+        pass
+    except RuntimeError as e:
+        if "close message has been sent" not in str(e):      # (a send to a screen that has already gone)
+            raise
     finally:
+        manager.disconnect(websocket)
         _ws_sessions.pop(session_id, None)   # commands still in flight from this connection are now void
 
 app.include_router(api)
@@ -1196,6 +1209,17 @@ if os.path.isdir(STATIC_PATH):
 _server_loop: Optional[asyncio.AbstractEventLoop] = None
 _server_error: Optional[Exception] = None
 
+class _PreciseLoop(asyncio.ProactorEventLoop):
+    """The server's event loop, with pauses that really last. Python on Windows counts its loop time in steps of 15.6 ms
+    and runs at once any timer due within one step, so whenever anything else was going on a short sleep ended
+    immediately: each connected screen kept a whole processor core busy."""
+    def __init__(self):
+        super().__init__()
+        self._clock_resolution = 1e-6
+
+    def time(self):
+        return time.perf_counter()
+
 def start_server():
     """Runs on a daemon thread â€” an unhandled exception here (e.g. the port
     is already held by a leftover instance) would otherwise just die silently:
@@ -1217,7 +1241,8 @@ def start_server():
         cfg = uvicorn.Config(app, host="0.0.0.0", port=PORT, log_level="warning", log_config=None)
         await uvicorn.Server(cfg).serve()
     try:
-        asyncio.run(_serve())
+        with asyncio.Runner(loop_factory=_PreciseLoop) as runner:
+            runner.run(_serve())
     except Exception as e:
         _server_error = e
         print(f"  Server failed to start: {e}")
