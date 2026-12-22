@@ -29,13 +29,21 @@
   .spot span { display: block; font-size: 5vmin; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
   .spot img { height: 6vmin; width: auto; vertical-align: -1.2vmin; }
   .spot.gone { opacity: 0; }
-  /* a reminder from the show runner: a banner along the bottom, on the screen only */
-  #notice { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 6; }
-  .note { box-sizing: border-box; max-width: 90vw; text-align: center; color: #fff; font-size: 7vmin; font-weight: 900; line-height: 1.2;
-          white-space: pre-wrap; overflow-wrap: anywhere; text-shadow: 0 .3vmin 0 #000, 0 0 1.2vmin #000, 0 0 3.5vmin rgba(0, 0, 0, .9);
+  /* a reminder from the show runner: words along the top, with an arrow to the QR code, which glows (screen only) */
+  #notice { position: absolute; left: 0; right: 0; top: 0; bottom: 0; pointer-events: none; z-index: 6; }
+  .note { position: absolute; box-sizing: border-box; width: max-content; max-width: 56vmin; color: #fff; font-size: 4.4vmin; font-weight: 900;
+          line-height: 1.2; white-space: pre-wrap; overflow-wrap: anywhere;
+          text-shadow: 0 .3vmin 0 #000, 0 0 1.2vmin #000, 0 0 3.5vmin rgba(0, 0, 0, .9);
           animation: note-in .5s cubic-bezier(.2, 1.4, .4, 1) both; transition: opacity .6s; }
-  .note.gone { opacity: 0; }
+  .arrow { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; transition: opacity .6s;
+           filter: drop-shadow(0 0 1.2vmin rgba(250, 204, 21, .8)); }
+  .arrow g { animation: nudge .9s ease-in-out infinite; }
+  .arrow path { fill: none; stroke-linecap: round; }
+  .note.gone, .arrow.gone { opacity: 0; }
   @keyframes note-in { from { opacity: 0; transform: scale(.85); } }
+  @keyframes nudge { 50% { transform: translate(var(--dx), var(--dy)); } }
+  #qr.glow { animation: glow .9s ease-in-out infinite alternate; }
+  @keyframes glow { from { box-shadow: 0 0 1.5vmin .4vmin #facc15; } to { box-shadow: 0 0 5vmin 2vmin #facc15; } }
   @keyframes spot-in { from { opacity: 0; transform: translateX(-50%) scale(.4); } }
   /* a running vote: a results bar across the top, and "vote now" filling the middle when it opens */
   .bar { position: absolute; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: .8vmin;
@@ -214,14 +222,76 @@ function clearAll() {
   photoQueue = [];
   clearTimeout(photoTimer); showing = null;
   clearTimeout(spotTimer);
-  for (const id of ["chat", "emojis", "photos", "spot", "notice"]) $(id).replaceChildren();
+  endNotice(true);
+  for (const id of ["chat", "emojis", "photos", "spot"]) $(id).replaceChildren();
 }
+// ── a reminder: smaller words along the top, an arrow from them to the QR code, and the code glows ──
+let noteTimer = 0;
 function addNotice(ev) {
+  endNotice(true);
   const card = el("div", "note", ev.text);
-  const n = (ev.text || "").length;                                   // longer words, smaller type, so all of it fits on the screen
-  card.style.fontSize = (n <= 40 ? 9 : n <= 100 ? 7 : n <= 200 ? 5.5 : n <= 350 ? 4.4 : 3.6) + "vmin";
-  $("notice").replaceChildren(card);
-  setTimeout(() => { card.classList.add("gone"); setTimeout(() => card.remove(), 700); }, (ev.secs || 12) * 1000);
+  const n = (ev.text || "").length;                                   // longer words, smaller type, so it stays up top
+  card.style.fontSize = (n <= 60 ? 4.4 : n <= 140 ? 3.6 : n <= 300 ? 3 : 2.5) + "vmin";
+  $("notice").append(card);
+  layoutNotice();
+  noteTimer = setTimeout(endNotice, (ev.secs || 12) * 1000);
+}
+function endNotice(now) {
+  clearTimeout(noteTimer);
+  $("qr").classList.remove("glow");
+  const old = [...$("notice").children];
+  if (now === true) return $("notice").replaceChildren();
+  old.forEach(e => e.classList.add("gone"));
+  setTimeout(() => old.forEach(e => e.remove()), 700);
+}
+// Placed from where the code really is (any corner; lower while the vote bar is up). Run again after every answer of the
+// companion; the arrow is only redrawn when something has moved.
+function layoutNotice() {
+  const card = $("notice").querySelector(".note:not(.gone)"), qr = $("qr");
+  const code = !!card && !qr.classList.contains("hide") && qr.offsetHeight > 0;
+  qr.classList.toggle("glow", code);
+  if (!card) return;
+  const W = innerWidth, u = Math.min(innerWidth, innerHeight) / 100;
+  const top = 3 * u + (document.body.classList.contains("voting") ? $("vote").firstChild?.offsetHeight || 0 : 0);
+  card.style.left = card.style.top = "0";
+  const w = card.offsetWidth;
+  // the code's box without the animations: offsetLeft and friends
+  const q = code ? { x: qr.offsetLeft, y: qr.offsetTop, w: qr.offsetWidth, h: qr.offsetHeight } : null;
+  const right = q ? q.x + q.w / 2 > W / 2 : false;                    // which side the code is on
+  const upper = q ? q.y + q.h / 2 < innerHeight / 2 : true;
+  const x = !q ? 3 * u : right ? Math.max(2 * u, q.x - 17 * u - w) : Math.min(q.x + q.w + 17 * u, W - w - 2 * u);
+  const h = card.offsetHeight;
+  const y = q && upper ? Math.max(top, q.y + q.h / 2 - h / 2) : top;
+  card.style.left = x + "px"; card.style.top = y + "px";
+  card.style.textAlign = right ? "right" : "left";
+  const key = JSON.stringify([q, x, y, w, h]);
+  let svg = $("notice").querySelector(".arrow:not(.gone)");
+  if (!q) { if (svg) svg.remove(); return; }
+  if (svg && svg.dataset.key === key) return;
+  // from the end of the words to the code: straight across when it's up top, else across and then down to it
+  const d = right ? 1 : -1;
+  const from = { x: right ? x + w + 2 * u : x - 2 * u, y: y + h / 2 };
+  const to = upper ? { x: right ? q.x - 3 * u : q.x + q.w + 3 * u, y: q.y + q.h / 2 } : { x: q.x + q.w / 2, y: q.y - 3 * u };
+  const via = upper ? { x: (from.x + to.x) / 2, y: Math.max(from.y, to.y) + 4 * u } : { x: to.x, y: from.y };
+  const len = Math.hypot(to.x - via.x, to.y - via.y) || 1;
+  const tx = (to.x - via.x) / len, ty = (to.y - via.y) / len;           // the way it is heading as it arrives
+  const back = { x: to.x - tx * 4.2 * u, y: to.y - ty * 4.2 * u };
+  const head = [[to.x, to.y], [back.x - ty * 2.8 * u, back.y + tx * 2.8 * u], [back.x + ty * 2.8 * u, back.y - tx * 2.8 * u]]
+    .map(p => p.join(",")).join(" ");
+  const line = `M ${from.x} ${from.y} Q ${via.x} ${via.y} ${to.x - tx * 3 * u} ${to.y - ty * 3 * u}`;
+  const NS = "http://www.w3.org/2000/svg";
+  const shape = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+  const fresh = shape("svg", { class: "arrow" });
+  fresh.dataset.key = key;
+  const g = shape("g", {});
+  g.style.setProperty("--dx", tx * 1.6 * u + "px"); g.style.setProperty("--dy", ty * 1.6 * u + "px");
+  g.append(shape("path", { d: line, stroke: "#000", "stroke-width": 2.6 * u }),
+           shape("polygon", { points: head, fill: "#000", stroke: "#000", "stroke-width": u, "stroke-linejoin": "round" }),
+           shape("path", { d: line, stroke: "#facc15", "stroke-width": 1.5 * u }),
+           shape("polygon", { points: head, fill: "#facc15" }));
+  fresh.append(g);
+  if (svg) svg.remove();
+  $("notice").append(fresh);
 }
 function remove(id) {
   photoQueue = photoQueue.filter(p => p.id !== id);
@@ -395,9 +465,11 @@ function apply(data) {
   showVote(data.vote);
   $("spot").classList.toggle("hide", screen.hidden || !screen.chat || !!$("flash").firstChild);
   const corner = screen.qr_pos || "br", showQr = !screen.hidden && screen.qr && !!data.join_url;
-  $("qr").className = corner + (showQr ? "" : " hide");
+  for (const c of ["tl", "tr", "bl", "br"]) $("qr").classList.toggle(c, c === corner);
+  $("qr").classList.toggle("hide", !showQr);
   document.body.dataset.qr = showQr ? corner : "";
   if (data.join_url && data.join_url !== joinUrl) { joinUrl = data.join_url; $("qr").querySelector("img").src = "/overlay/qr.svg?u=" + encodeURIComponent(joinUrl); }
+  layoutNotice();
 }
 async function poll() {
   try {
