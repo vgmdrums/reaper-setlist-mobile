@@ -32,7 +32,7 @@ import sequencer
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.10.0"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -356,6 +356,8 @@ class PlayRequest(BaseModel):
     quantize: bool = True   # change song on the next quarter note when something is playing
     setlist_id: Optional[str] = None
     v: int = 0              # 2: a web app that leaves moving on to this PC (older pages did it themselves)
+    tie: Optional[int] = None           # which tie breaker song this is (set by the PC, see /tiebreak)
+    after_tie: bool = False             # back at the choice after the tie breaker
 
 class SeekRequest(BaseModel):
     pos: float
@@ -472,7 +474,8 @@ async def start_song(req: PlayRequest):
         send_command(pos=req.start, action=1007, quantize=req.quantize)
     if req.item_id:
         seq.started(req.item_id, req.child_index, req.sub_index, req.sub_choice, req.start, req.end,
-                    req.setlist_id, read_bridge_state().get("proj_path", "") if bridge_connected() else "")
+                    req.setlist_id, read_bridge_state().get("proj_path", "") if bridge_connected() else "",
+                    tie=req.tie)
     else:
         seq.clear()          # a region auditioned on its own: nothing follows it
     results = False          # the results region: the winner starts as it ends
@@ -481,7 +484,8 @@ async def start_song(req: PlayRequest):
             announcer.announce_song(_region_name(req.start, req.end) or req.name or "")
         except Exception as e:
             print(f"[announcer] {e}")
-    if req.item_id:          # a setlist song marked as an audience vote posts it as it starts
+    # (a tie breaker, and the return from it, change nothing for the votes: no new vote, no automatic winner)
+    if req.item_id and req.tie is None and not req.after_tie:   # a song marked as an audience vote posts it as it starts
         try:
             results = audience.song_started(get_setlists_path(), req.item_id, req.child_index, req.start, req.end,
                                             _region_name(req.start, req.end))
@@ -490,7 +494,8 @@ async def start_song(req: PlayRequest):
         seq.set_results(results)
     msg = {"type": "playback_state", "is_playing": True,
            "region_id": req.region_id, "position": req.start,
-           "item_id": req.item_id, "child_index": req.child_index, "sub_index": req.sub_index or 0, "sub_choice": -1 if req.sub_choice is None else req.sub_choice, "results": results}
+           "item_id": req.item_id, "child_index": req.child_index, "sub_index": req.sub_index or 0, "sub_choice": -1 if req.sub_choice is None else req.sub_choice, "results": results,
+           "tie": req.tie, "tie_name": req.name if req.tie is not None else None}
     _last_playback = msg
     await manager.broadcast(msg)
     return {"status": "playing", "results": results}
@@ -511,8 +516,79 @@ def _saved_setlists() -> list:
         pass                                  # being written: use what we had
     return _setlists_cache[1]
 
+# ── the tie breaker: one list of regions per REAPER project ──
+def _tie_file() -> str:
+    return os.path.join(os.path.dirname(pairing.CONFIG_FILE), "genius_tiebreakers.json")
+
+def _project_key(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path)) if path else ""
+
+def _tie_all() -> dict:
+    try:
+        with open(_tie_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def _tie_entries(project: str) -> list:
+    return _tie_all().get(_project_key(project)) or []
+
+def _open_project() -> str:
+    return (read_bridge_state().get("proj_path", "") if bridge_connected() else "") or ""
+
+class TieBreakerSave(BaseModel):
+    project: str
+    items: list
+
+class TieBreakRequest(BaseModel):
+    item_id: str                         # the folder whose choice is waiting
+    child_index: int = -1                # sub-choices: the choice and the song that are waiting
+    sub_index: int = 0
+    setlist_id: Optional[str] = None
+    at: int = 0                          # (start again from a later song of the tie breaker, after a pause)
+
+@api.get("/tiebreaker")
+async def load_tiebreaker():
+    project = _open_project()
+    return {"project": project, "items": _tie_entries(project)}
+
+@api.post("/tiebreaker", dependencies=[Depends(require_admin)])
+async def save_tiebreaker(req: TieBreakerSave):
+    if not req.project:
+        raise HTTPException(409, "Open the project in REAPER first")
+    data = _tie_all()
+    items = [i for i in req.items if isinstance(i, dict) and i.get("name")][:100]
+    if items:
+        data[_project_key(req.project)] = items
+    else:
+        data.pop(_project_key(req.project), None)
+    try:
+        with open(_tie_file() + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(_tie_file() + ".tmp", _tie_file())
+    except OSError as e:
+        raise HTTPException(500, f"Could not save: {e}")
+    await manager.broadcast({"type": "tiebreaker_changed"})
+    return {"status": "saved", "count": len(items)}
+
+@api.post("/tiebreak", dependencies=[Depends(require_transport_control)])
+async def tiebreak(req: TieBreakRequest):
+    """The TIE BREAKER was chosen: play its songs, then come back to this choice."""
+    action = {"do": "play", "item_id": req.item_id, "child": req.child_index, "sub": req.sub_index, "sub_choice": -1,
+              "setlist_id": req.setlist_id, "tie": max(0, req.at)}
+    state = read_bridge_state() if bridge_connected() else {}
+    song = seq.song(action, state.get("regions") or [], state.get("proj_path", ""))
+    if not song:
+        raise HTTPException(409, "There is no tie breaker for this project")
+    return await start_song(PlayRequest(
+        region_id=song["region_id"], start=song["start"], end=song["end"], name=song["name"], item_id=req.item_id,
+        child_index=req.child_index, sub_index=req.sub_index, sub_choice=-1, setlist_id=req.setlist_id,
+        quantize=True, v=2, tie=action["tie"]))
+
 seq = sequencer.Sequencer(_saved_setlists,
-                          lambda: os.path.join(os.path.dirname(pairing.CONFIG_FILE), "now_playing.json"))
+                          lambda: os.path.join(os.path.dirname(pairing.CONFIG_FILE), "now_playing.json"),
+                          _tie_entries)
 
 async def _stop_set(ended: bool):
     global _last_playback
@@ -544,7 +620,8 @@ async def _sequence_step(action: dict):
         if child < 0 or not seq.song(probe, read_bridge_state().get("regions") or []):
             probe["child"] = seq.selected_child(item_id)
         action = probe
-    song = seq.song(action, read_bridge_state().get("regions") or [])
+    state = read_bridge_state()
+    song = seq.song(action, state.get("regions") or [], state.get("proj_path", ""))
     if not song:
         print(f"[sequencer] can't find the next song in REAPER: {action}")
         await _stop_set(False)                # better silent than playing on into the wrong song
@@ -552,7 +629,8 @@ async def _sequence_step(action: dict):
     await start_song(PlayRequest(
         region_id=song["region_id"], start=song["start"], end=song["end"], name=song["name"],
         item_id=action["item_id"], child_index=action["child"], sub_index=action["sub"],
-        sub_choice=action["sub_choice"], setlist_id=action.get("setlist_id"), quantize=False, v=2))
+        sub_choice=action["sub_choice"], setlist_id=action.get("setlist_id"), quantize=False, v=2,
+        tie=action.get("tie"), after_tie=bool(action.get("after_tie"))))
 
 async def sequence_loop():
     restored = False

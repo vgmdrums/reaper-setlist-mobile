@@ -2379,3 +2379,43 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
   width: 100%; min-height: 72px; font-size: 24px; font-weight: 800; letter-spacing: 2px; cursor: pointer;
   background: var(--yellow); color: #000; border: none; border-radius: 12px;
 }
+
+/* Tie breaker: the panel under the setlist (Edit), and the last choice on stage */
+.tie-panel { flex-shrink: 0; border-top: 2px solid var(--border); background: var(--bg2); max-height: 45%; overflow-y: auto; }
+.tie-panel.dragging { border-top: 2px dashed var(--yellow); }
+.tie-panel.over { background: rgba(240,192,64,.18); }
+.tie-hdr {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px;
+  background: none; border: none; color: var(--yellow); font-weight: 800; letter-spacing: 1.5px; font-size: 13px; cursor: pointer;
+}
+.tie-count { color: var(--text2); font-weight: 600; letter-spacing: 0; font-size: 12px; }
+.tie-body { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 6px; }
+.tie-hint { margin: 0; padding: 0 0 4px; font-size: 12px; color: var(--text2); line-height: 1.4; }
+.tie-panel > .tie-hint { padding: 0 14px 14px; }
+.tie-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.tie-row .sl-color { width: 4px; height: 22px; flex-shrink: 0; }
+.tie-num { font-family: var(--mono); font-size: 11px; color: var(--text2); width: 18px; }
+.tie-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tie-name.missing { color: #ff9d9d; }
+.tie-row .sl-btn:disabled { opacity: .25; }
+.tie-add { margin-top: 4px; }
+.mstage-pac-keys .mstage-pac-key.tie, .choice-pop-keys .mstage-pac-key.tie { background: rgba(240,192,64,.16); border-color: var(--yellow); }
+.mstage-pac-key.tie .mstage-pac-name { color: var(--yellow); }
+.mstage-row.tie .mstage-name { color: var(--yellow); }
+
+/* Lost the PC: red flashing edges and a banner, over everything (and never in the way of a tap) */
+.link-lost { position: fixed; inset: 0; z-index: 9500; pointer-events: none; display: flex; flex-direction: column; align-items: center; }
+.link-lost::before {
+  content: ""; position: absolute; inset: 0; border: 14px solid #ff2d2d; box-shadow: inset 0 0 60px 10px rgba(255,45,45,.7);
+  animation: mstage-flash .9s ease-in-out infinite;
+}
+.link-lost-card {
+  margin-top: 22px; max-width: calc(100% - 44px); padding: 18px 30px; text-align: center; position: relative;
+  background: #c4121a; color: #fff; border: 3px solid #fff; border-radius: 16px; box-shadow: 0 16px 50px rgba(0,0,0,.7);
+}
+.link-lost-title { font-size: clamp(30px, 7vw, 60px); font-weight: 900; letter-spacing: 3px; line-height: 1.05; }
+.link-lost-sub { margin-top: 6px; font-size: clamp(14px, 2.4vw, 20px); font-weight: 600; }
+.link-back {
+  position: fixed; top: 22px; left: 50%; transform: translateX(-50%); z-index: 9500; pointer-events: none;
+  padding: 12px 28px; border-radius: 12px; background: #128a3a; color: #fff; font-size: 22px; font-weight: 800; white-space: nowrap;
+}

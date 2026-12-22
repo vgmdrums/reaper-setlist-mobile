@@ -452,6 +452,54 @@ function DropZone({ id, label, dragging }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// The tie breaker: one list of regions per REAPER project, offered as the last choice of every song choice in every
+// setlist of that project. The PC plays it through and then goes back to the choice (companion/sequencer.py).
+function TieBreakerPanel({ items, regions, project, dragging, onChange }) {
+  const { setNodeRef, isOver } = useDroppable({ id: "tiebreak" });
+  const [open, setOpen] = useState(false);
+  const move = (i, by) => {
+    const next = [...items];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    onChange(next);
+  };
+  return (
+    <div ref={setNodeRef} className={"tie-panel" + (dragging ? " dragging" : "") + (isOver && dragging ? " over" : "")}>
+      <button className="tie-hdr" onClick={() => setOpen(o => !o)}>
+        <span>{open ? "▼" : "▶"} ⚖ TIE BREAKER</span>
+        <span className="tie-count">{dragging ? "drop a region here" : items.length ? `${items.length} song${items.length > 1 ? "s" : ""}` : "not built yet"}</span>
+      </button>
+      {open && (!project
+        ? <p className="tie-hint">Open the project in REAPER to build its tie breaker.</p>
+        : <div className="tie-body">
+            <p className="tie-hint">Built once for this REAPER project. It is the last choice of every song choice: these play in order, then the choice comes back.</p>
+            {items.map((it, i) => {
+              const r = findRegion(it, regions);
+              return (
+                <div key={it.id} className="tie-row">
+                  <span className="tie-num">{i + 1}</span>
+                  <span className="sl-color" style={{ background: r?.color || it.color }} />
+                  <span className={"tie-name" + (r ? "" : " missing")}>{r ? r.name : `${it.name} (not in REAPER)`}</span>
+                  <button className="sl-btn" disabled={i === 0} onClick={() => move(i, -1)} title="Move up">▲</button>
+                  <button className="sl-btn" disabled={i === items.length - 1} onClick={() => move(i, 1)} title="Move down">▼</button>
+                  <button className="sl-btn remove" onClick={() => onChange(items.filter((_, k) => k !== i))} title="Remove">✕</button>
+                </div>
+              );
+            })}
+            <select className="sd-select tie-add" value="" onChange={e => {
+              const r = regions.find(x => String(x.id) === e.target.value);
+              if (r) onChange([...items, tieEntry(r)]);
+            }}>
+              <option value="">+ Add a region…</option>
+              {regions.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </div>)}
+    </div>
+  );
+}
+// (no region_id: that one is made of the position, and a deleted entry mustn't become whatever sits there now)
+const tieEntry = r => ({ id: uid(), rid: r.rid, guid: r.guid, name: r.name, start: r.start, end: r.end, color: r.color });
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Sortable setlist row
 // ─────────────────────────────────────────────────────────────────────────────
 function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode, onPlay, onPause, onRemove, onFocus, isFocused, position, onToggleLoop, onToggleFolder, onToggleCollapsed, onToggleKeycommand, onEditVote, onReplace, say }) {
@@ -2060,6 +2108,7 @@ function MobileStageView({
   stageCollapsed, toggleStageCollapsed, getLiveItem, onCollapseAll, onExpandAll,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
   playItem, clickTrackIdx, trackPeaks, canControl,
+  tieNames, currentTie, onTieBreak,
   onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, beat, companionVersion, onSheetViewerChange, settings, vote,
 }) {
   const [viewing, setViewing] = useState(null);   // { song, file } while the chart viewer is open
@@ -2087,10 +2136,10 @@ function MobileStageView({
   // PAC panel only appears while its folder is the item actually PLAYING and
   // no child has been picked yet — matches mobile.html's renderPACPanel().
   const showPacPanel = !!(currentPlayingParent?.isFolder && currentPlayingParent?.keycommand
-    && isPlaying && currentChildIndex === -1);
+    && isPlaying && currentChildIndex === -1 && !currentTie);
   // ...or a key command folder INSIDE the playing choice has been reached and waits for its own pick (sub-choices)
   const nestedWait = (() => {
-    if (!isPlaying || currentChildIndex < 0 || currentSubChild !== -1) return null;
+    if (!isPlaying || currentChildIndex < 0 || currentSubChild !== -1 || currentTie) return null;
     const f = nestedFolderOf(currentPlayingParent, currentChildIndex, currentSubIndex);
     return f && f.keycommand && (f.children || []).length > 0 ? f : null;
   })();
@@ -2100,14 +2149,20 @@ function MobileStageView({
   const padFolderId = padFolder?.id;
   useEffect(() => { if (!padFolderId) setPadHidden(null); }, [padFolderId]);
   const padPopup = !!padFolder && canControl && padHidden !== padFolderId;
-  const padPick = li => (showPacPanel ? playItem(currentPlayingParent, currentIndex, li)
-    : playItem(currentPlayingParent, currentIndex, currentChildIndex, true, true, currentSubIndex, li));
+  // the last choice of every song choice is the tie breaker, when this project has one
+  const tieAt = tieNames.length && padFolder ? (padFolder.children || []).length : -1;
+  const padPick = li => {
+    if (li === tieAt) return onTieBreak(currentPlayingParent, currentIndex,
+      showPacPanel ? -1 : currentChildIndex, showPacPanel ? 0 : currentSubIndex);
+    return showPacPanel ? playItem(currentPlayingParent, currentIndex, li)
+      : playItem(currentPlayingParent, currentIndex, currentChildIndex, true, true, currentSubIndex, li);
+  };
 
   // The song playing right now: the Pick A Cover choice if one was made, else the item itself.
   const playingLeaf = currentPlayingParent
     ? (currentChildIndex >= 0 ? targetOf(currentPlayingParent, currentChildIndex, currentSubIndex, currentSubChild) : currentPlayingParent)
     : null;
-  const playingName = playingLeaf ? (getLiveItem(playingLeaf).name || playingLeaf.name || "") : "";
+  const playingName = currentTie ? currentTie.name : playingLeaf ? (getLiveItem(playingLeaf).name || playingLeaf.name || "") : "";
 
   // "Automatically show sheet music": when a song starts playing — play pressed,
   // next/prev, or the setlist moving on by itself — open its chart on the
@@ -2213,13 +2268,13 @@ function MobileStageView({
       else if (action === "prev") onPrev();
       else if (action.startsWith("pac")) {
         const idx = parseInt(action.slice(3), 10) - 1;
-        if (padFolder?.children?.[idx]) padPick(idx);
+        if (padFolder?.children?.[idx] || (idx >= 0 && idx === tieAt)) padPick(idx);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hotkeys, listeningFor, canControl, padFolder, currentSubChild, currentSubIndex, currentChildIndex, currentPlayingParent, currentIndex,
-      onPlayPause, onStop, onNext, onPrev, playItem]);
+      onPlayPause, onStop, onNext, onPrev, playItem, tieAt, onTieBreak]);
 
   // "Selected" bar — same three focus sources the desktop clock panel reads
   // (a top-level/child leaf, a soundcheck item, or a PAC sub-choice).
@@ -2244,6 +2299,12 @@ function MobileStageView({
       if (at) selPlaying = isPlaying && playbackItems[currentIndex]?.id === at.folder.id && at.choiceIdx === currentChildIndex
         && (at.whole || (at.sub === currentSubIndex && (at.subChild ?? -1) === currentSubChild));
     }
+  }
+
+  const selIsFolder = focusedIndex >= 0 ? focusedIndex === currentIndex
+    : !focusedSCItemId && locateChoice(setlistItems, focusedNestedItemId)?.folder.id === currentPlayingItemId;
+  if (currentTie && currentIndex >= 0 && selIsFolder) {
+    selName = currentTie.name; selContainer = "TIE BREAKER"; selPlaying = isPlaying;
   }
 
   // An open chart follows the song: Next/Prev (stopped, they only move the selection) or
@@ -2276,6 +2337,7 @@ function MobileStageView({
   // The "Up Next" box: the song after the one in the Now Playing box.
   const upNext = (() => {
     if (!selName) return null;
+    if (selContainer === "TIE BREAKER") return { name: "Back to the song choice", hasSheet: false };
     let nxt = null;
     const at = focusedIndex < 0 && !focusedSCItemId ? locateChoice(setlistItems, focusedNestedItemId) : null;
     if (focusedIndex >= 0) nxt = playbackItems[focusedIndex + 1];
@@ -2312,7 +2374,7 @@ function MobileStageView({
     const song = choicePlaying && item.isContainer ? getLiveItem(targetOf(folder, kcNum, currentSubIndex) || item) : live;
     const dur = (live.end || 0) - (live.start || 0);
     const sdur = (song.end || 0) - (song.start || 0);
-    const progress = isCurrent && isPlaying && sdur > 0 && !item.isContainer      // (a section shows it on its song)
+    const progress = isCurrent && isPlaying && !currentTie && sdur > 0 && !item.isContainer      // (a section shows it on its song)
       ? Math.max(0, Math.min(1, (position - (song.start || 0)) / sdur)) : 0;
     const tap = inChoice
       ? () => { setFocusedNestedItemId(item.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
@@ -2362,7 +2424,7 @@ function MobileStageView({
 
   // A key command folder's choices. A choice that is a section is followed by its songs, each one pickable.
   function renderChoices(folder, pbIdx) {
-    return (folder.children || []).map((choice, ci) => {
+    const rows = (folder.children || []).map((choice, ci) => {
       const row = renderRow(choice, pbIdx, { sub: true, kcNum: ci, folder });
       if (!choice.isContainer) return row;
       const songs = sequence(choice);
@@ -2390,6 +2452,13 @@ function MobileStageView({
         </React.Fragment>
       );
     });
+    if (!tieNames.length || !rows.length) return rows;
+    return [...rows,
+      <div key={`${folder.id}-tie`} className={"mstage-row sub tie" + (currentTie && folder.id === currentPlayingItemId ? " playing" : "")}>
+        <span className="mstage-choicenum">{rows.length + 1}</span>
+        <span className="mstage-name">⚖ Tie breaker</span>
+        <span className="mstage-flag">▶ {tieNames.length}</span>
+      </div>];
   }
 
   function renderStage(list, level) {
@@ -2456,10 +2525,18 @@ function MobileStageView({
 
       {padFolder && (() => {
         const leaves = padFolder.children || [];
-        const { cols, rows, slots } = padSlots(leaves.length, padLayout);
+        const count = leaves.length + (tieAt >= 0 ? 1 : 0);
+        const { cols, rows, slots } = padSlots(count, padLayout);
         const title = `⌨ SELECT SONG${nestedWait ? ` · ${getLiveItem(nestedWait).name}` : ""}`;
         const key = (li, k) => {
           if (li == null) return <div key={`empty${k}`} className="mstage-pac-key empty" aria-hidden="true" />;
+          if (li === tieAt) return (
+            <button key="tiebreak" className="mstage-pac-key tie" onClick={() => padPick(li)}>
+              <span className="mstage-pac-num">{li + 1}</span>
+              <span className="mstage-pac-name">⚖ TIE BREAKER</span>
+              <span className="mstage-pac-songs">{tieNames.join(" · ")}</span>
+            </button>
+          );
           const leaf = leaves[li];
           const lr = getLiveItem(leaf);
           return (
@@ -2473,7 +2550,7 @@ function MobileStageView({
         };
         if (padPopup) {
           // a plain list with many choices goes two wide, so every button stays big without scrolling
-          const wide = cols === 1 && leaves.length > 6;
+          const wide = cols === 1 && count > 6;
           // rows with no song in them are left out, so the buttons that are there get the room
           const filled = Array.from({ length: rows }, (_, r) => slots.slice(r * cols, (r + 1) * cols))
             .filter(row => row.some(li => li != null));
@@ -2488,7 +2565,7 @@ function MobileStageView({
                 <div className="choice-pop-keys"
                   style={{ gridTemplateColumns: `repeat(${wide ? 2 : cols}, minmax(0, 1fr))`,
                            gridTemplateRows: wide || cols === 1 ? undefined : `repeat(${filled.length}, minmax(0, 1fr))` }}>
-                  {(wide ? leaves.map((_, i) => i) : filled.flat()).map(key)}
+                  {(wide ? Array.from({ length: count }, (_, i) => i) : filled.flat()).map(key)}
                 </div>
               </div>
             </div>
@@ -2771,11 +2848,51 @@ export default function App() {
   const activeProjIdxRef = useRef(0);
   const projPathRef = useRef("");         // the .rpp REAPER has open
   const lastPlaybackRef = useRef(null);   // what the PC last said is playing
+  // The open project's tie breaker, and which of its songs is playing now ({i, name}) if it is.
+  const [tie, setTie] = useState({ project: "", items: [] });
+  const [currentTie, setCurrentTie] = useState(null);
+  async function fetchTie() {
+    try {
+      const d = await fetch(`${API}/tiebreaker`).then(r => r.json());
+      setTie({ project: d.project || "", items: Array.isArray(d.items) ? d.items : [] });
+    } catch (e) { /* offline: keep what we had */ }
+  }
   const refreshSetlistsRef = useRef(null);
+
+  // ── Losing the PC ──
+  // A device whose Wi-Fi drops often still thinks its socket is open. The PC talks many times a second, so a few
+  // seconds of silence means the link is gone: it is dropped, redialled, and a warning covers the edges of the screen.
+  const lastMsgRef = useRef(Date.now());
+  const [link, setLink] = useState("ok");          // "ok" | "lost" | "back" (just reconnected)
+  useEffect(() => {
+    let downSince = 0, everUp = false, lost = false, backTimer = null;
+    const check = setInterval(() => {
+      const now = Date.now(), ws = wsRef.current;
+      if (document.hidden) { lastMsgRef.current = now; return; }     // asleep: judge again once it is looked at
+      if (ws && ws.readyState <= 1 && now - lastMsgRef.current > 4000) {
+        const closed = ws.onclose;
+        ws.onclose = null; ws.onmessage = null; ws.close();
+        closed?.();                                                  // (don't wait for a dead socket to say so)
+        lastMsgRef.current = now;
+      }
+      const cur = wsRef.current;
+      if (cur && cur.readyState === 1 && now - lastMsgRef.current <= 4000) {
+        downSince = 0; everUp = true;
+        if (lost) { lost = false; setLink("back"); backTimer = setTimeout(() => setLink("ok"), 2500); }
+        return;
+      }
+      downSince = downSince || now;
+      if (!lost && now - downSince >= (everUp ? 1000 : 5000)) { lost = true; clearTimeout(backTimer); setLink("lost"); }
+    }, 500);
+    const seen = () => { if (!document.hidden) lastMsgRef.current = Date.now(); };
+    document.addEventListener("visibilitychange", seen);
+    return () => { clearInterval(check); clearTimeout(backTimer); document.removeEventListener("visibilitychange", seen); };
+  }, []);
 
   function connectWS() {
     const ws = new WebSocket(WS_URL);
     wsRef.current = ws;
+    lastMsgRef.current = Date.now();
     ws.onopen  = () => {
       setWsConnected(true); fetchProjectsRef.current?.(); fetchSheetsRef.current?.();
       fetch(`${API}/version`).then(r => r.json()).then(d => setCompanionVersion(d.version || "")).catch(() => {});
@@ -2790,6 +2907,7 @@ export default function App() {
       setTimeout(connectWS, 2000);
     };
     ws.onmessage = e => {
+      lastMsgRef.current = Date.now();
       const m = JSON.parse(e.data);
       if (m.type === "connected" && m.session) { LIVE.sid = m.session; LIVE.at = performance.now(); }
       if (m.reaper_connected !== undefined) {
@@ -2824,6 +2942,8 @@ export default function App() {
       }
       // Sync playback selection from another client (e.g. mobile)
       if (m.type === "playback_state") lastPlaybackRef.current = m.item_id ? m : null;
+      if (m.type === "playback_state") setCurrentTie(m.item_id && m.tie != null ? { i: m.tie, name: m.tie_name || "Tie breaker" } : null);
+      if (m.type === "tiebreaker_changed") fetchTie();
       if (m.type === "playback_state" && m.ended) setCurrentIndex(-1);      // the set is over
       if (m.type === "playback_state" && m.item_id) {
         const idx = playbackItemsRef.current.findIndex(i => i.id === m.item_id);
@@ -2892,6 +3012,7 @@ export default function App() {
 
   // ── Data fetching ──────────────────────────────────────────────────────────
   async function fetchProjects() {
+    fetchTie();
     try {
       const d = await fetch(`${API}/projects`).then(r => r.json());
       setProjects(d);
@@ -3230,6 +3351,7 @@ export default function App() {
     const targetItem = targetOf(item, childIndex, subIndex, subChild);     // (a choice that is a section plays its songs in turn)
     if (!targetItem) return;
     const live = getLiveItem(targetItem);
+    setCurrentTie(null);
     setCurrentIndex(index);
     setCurrentChildIndex(childIndex);
     setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
@@ -3255,6 +3377,38 @@ export default function App() {
     } catch(e) { console.error(e); }
   }
 
+  // TIE BREAKER chosen from a song choice (childIndex -1: the folder's own choice; else the sub-choice waiting inside
+  // that choice). The PC plays the project's tie breaker and then returns to that same choice.
+  const tieSongs = React.useMemo(() => tie.items.map(it => findRegion(it, regions)).filter(Boolean), [tie, regions]);
+  const tieNames = tieSongs.map(r => r.name);
+  async function playTieBreak(item, index, childIndex = -1, subIndex = 0, at = 0) {
+    const song = tieSongs[at];
+    if (!canControl || !song) return;
+    setCurrentTie({ i: at, name: song.name });
+    setCurrentIndex(index);
+    setCurrentChildIndex(childIndex);
+    setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
+    setCurrentSubChild(-1);
+    setFocusedIndex(index); setFocusedNestedItemId(null); setFocusedSCItemId(null);
+    setIsPlaying(true);
+    setPosition(song.start);
+    try {
+      await fetch(`${API}/tiebreak`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item_id: item.id, child_index: childIndex, sub_index: subIndex, setlist_id: activeSetlistId, at }),
+      });
+    } catch (e) { console.error(e); }
+  }
+  const tieRef = useRef(null);      // the number keys' handler is set up once: it asks here for the current tie breaker
+  tieRef.current = { count: tieSongs.length, play: playTieBreak };
+  function saveTie(items) {
+    setTie(t => ({ ...t, items }));
+    fetch(`${API}/tiebreaker`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project: tie.project, items }),
+    }).catch(e => console.error(e));
+  }
+
   async function pausePlayback() {
     if (!canControl) return;
     setIsPlaying(false);
@@ -3264,6 +3418,7 @@ export default function App() {
   async function stopPlayback() {
     if (!canControl) return;
     setIsPlaying(false);
+    setCurrentTie(null);
     try { await fetch(`${API}/stop`, { method:"POST" }); } catch(e){}
   }
 
@@ -3340,6 +3495,10 @@ export default function App() {
   function handleTransportPlayPause() {
     const selIsPlaying = selectionIsPlaying();
     if (selIsPlaying) { pausePlayback(); return; }
+    // paused in the tie breaker: play carries on with the tie breaker song it was on
+    if (currentTie && currentIndex >= 0 && focusedIndex === currentIndex && playbackItems[currentIndex]) {
+      playTieBreak(playbackItems[currentIndex], currentIndex, currentChildIndex, currentSubIndex, currentTie.i); return;
+    }
     if (focusedSCItemId) {
       const found = findNode(setlistItems, focusedSCItemId);
       if (found) playDirect(found.node);
@@ -3667,7 +3826,12 @@ export default function App() {
         if (ci >= 0 && ci < items.length) {
           const item = items[ci];
           const nest = nestedFolderOf(item, currentChildIndexRef.current, currentSubIndexRef.current);
-          if (nest && nest.keycommand && nest.children && nest.children[idx]) {
+          const choosing = nest && nest.keycommand ? nest : item.isFolder && item.keycommand ? item : null;
+          if (choosing && tieRef.current.count && idx === (choosing.children || []).length) {
+            e.preventDefault();       // the number after the last choice: the tie breaker
+            const inner = choosing === nest;
+            tieRef.current.play(item, ci, inner ? currentChildIndexRef.current : -1, inner ? currentSubIndexRef.current : 0);
+          } else if (nest && nest.keycommand && nest.children && nest.children[idx]) {
             e.preventDefault();       // a folder inside the playing choice: this picks one of ITS choices
             playItem(item, ci, currentChildIndexRef.current, true, true, currentSubIndexRef.current, idx);
           } else if (item.isFolder && item.keycommand && item.children && item.children[idx]) {
@@ -3696,6 +3860,10 @@ export default function App() {
     // With every section closed there is nothing to drop INTO: it can only go above or below something at the top level.
     const top = items.filter(x => x.isContainer && !x.disabled);
     const allShut = top.length > 0 && top.every(x => x.collapsed);
+    if (id.startsWith("region:")) {
+      const onTie = pointerWithin(args).find(hit => hit.id === "tiebreak");
+      if (onTie) return [onTie];
+    }
     const spots = pointerWithin(args).filter(hit => {
       const m = /^(into|hdr):(.*)$/.exec(String(hit.id));
       if (!m || !dragged) return false;
@@ -3705,7 +3873,7 @@ export default function App() {
       return !(m[1] === "hdr" && findNode(items, dragged.id)?.parent?.id === m[2]);
     });
     if (spots.length) return [spots[0]];
-    return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter(c => !/^(into|hdr):/.test(String(c.id))) });
+    return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter(c => c.id !== "tiebreak" && !/^(into|hdr):/.test(String(c.id))) });
   }
 
   function onDragEnd({ active, over }) {
@@ -3714,6 +3882,7 @@ export default function App() {
     if (String(active.id).startsWith("region:")) {
       const region = active.data.current?.region;
       if (!region) return;
+      if (over.id === "tiebreak") { if (tie.project) saveTie([...tie.items, tieEntry(region)]); return; }
       const node = { ...region, id: uid(), region_id: region.id };
       mutateSetlist(items => {
         const spot = dropSpot(items, node, over.id);
@@ -4174,7 +4343,7 @@ export default function App() {
     const focusedInside = inside.some(c => c.id === focusedItemId || c.id === focusedSCItemId
       || (c.isFolder && (c.children || []).some(l => l.id === focusedNestedItemId)))
       || itemsOf({ children: sequence(node) }).some(c => c.id === focusedNestedItemId);
-    const waiting = inside.some(c => c.isFolder && c.keycommand && c.id === currentPlayingItemId && isPlaying && currentChildIndex === -1);
+    const waiting = !currentTie && inside.some(c => c.isFolder && c.keycommand && c.id === currentPlayingItemId && isPlaying && currentChildIndex === -1);
     const block = (
       <SortableContainerBlock key={node.id} id={node.id} editMode={editing}
         className={[node.isSoundcheck ? "soundcheck" : "", playingInside ? "playing-collapsed" : "", focusedInside ? "container-focused" : "",
@@ -4348,6 +4517,15 @@ export default function App() {
 
   return (
     <div className={`app mode-${mode}${narrow ? " narrow" : ""}${window.GeniusAndroid ? " android" : ""}${sheetFull ? " sheet-full" : ""}`}>
+      {link === "lost" && (
+        <div className="link-lost" role="alert">
+          <div className="link-lost-card">
+            <div className="link-lost-title">⚠ DISCONNECTED</div>
+            <div className="link-lost-sub">No link to the PC · reconnecting… The set keeps running on the PC.</div>
+          </div>
+        </div>
+      )}
+      {link === "back" && <div className="link-back" role="status">✓ Reconnected</div>}
 
       {/* ── Header ── */}
       <header className="app-header">
@@ -4561,6 +4739,9 @@ export default function App() {
               </DragOverlay>
             </>
           )}
+          {mode === "edit" && isAdmin && activeSetlist && (
+            <TieBreakerPanel items={tie.items} regions={regions} project={tie.project} dragging={dragging} onChange={saveTie} />
+          )}
         </section>
         </DndContext>
       </main>
@@ -4582,6 +4763,7 @@ export default function App() {
           setFocusedIndex={setFocusedIndex} setFocusedSCItemId={setFocusedSCItemId} setFocusedNestedItemId={setFocusedNestedItemId}
           playItem={playItem} clickTrackIdx={clickTrackIdx} trackPeaks={trackPeaks}
           canControl={canControl}
+          tieNames={tieNames} currentTie={currentTie} onTieBreak={playTieBreak}
           onPlayPause={handleTransportPlayPause} onStop={stopPlayback} onNext={() => stepSong(1)} onPrev={() => stepSong(-1)}
           reaperConnected={reaperConnected} wsConnected={wsConnected} sheets={sheets}
           sheetPreload={sheetPreload}
@@ -4608,6 +4790,7 @@ export default function App() {
                   )}
                 </div>
                 <div className="np-name">{playbackItems[currentIndex]?.name}</div>
+                {currentTie && <div className="np-pac-child">⚖ Tie breaker: {currentTie.name}</div>}
                 {playbackItems[currentIndex]?.isFolder && playbackItems[currentIndex]?.keycommand && currentChildIndex >= 0 && (() => {
                   const activeChild = playbackItems[currentIndex].children?.[currentChildIndex];
                   if (!activeChild) return null;

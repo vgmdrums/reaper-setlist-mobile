@@ -10,6 +10,10 @@ device that drops off the Wi-Fi changes nothing about the show.
     {"do": "winner", "item_id"}
     {"do": "loop", "pos"}
     {"do": "stop", "ended": bool}       (ended: the set is over, nothing is current any more)
+
+The TIE BREAKER: a list of regions saved per REAPER project, offered as the last choice of every song choice. A "play"
+action with "tie": k is its k-th song; after the last one the set goes back to the choice it was started from
+("after_tie") to wait for a pick again.
 """
 import json
 import os
@@ -117,9 +121,16 @@ def locate(setlists, item_id: str, setlist_id: str = None):
 
 
 # ── the run of the show ──────────────────────────────────────────────────────
+def tie_songs(entries, regions) -> list:
+    """[(entry, region)] of the tie breaker as REAPER has it now; entries whose region is gone are left out."""
+    found = ((entry, find_region(entry, regions)) for entry in entries or [] if isinstance(entry, dict))
+    return [(entry, region) for entry, region in found if region]
+
+
 class Sequencer:
-    def __init__(self, setlists_fn, state_file=None):
+    def __init__(self, setlists_fn, state_file=None, tie_fn=None):
         self.setlists = setlists_fn          # () -> the saved setlists
+        self.tie_entries = tie_fn or (lambda project: [])     # (project path) -> its tie breaker
         self._state_file = state_file        # (a path, or a function giving it) remembers what is playing over a restart
         self.now = None
 
@@ -128,11 +139,12 @@ class Sequencer:
         return self._state_file() if callable(self._state_file) else self._state_file
 
     # what a device asked for
-    def started(self, item_id, child, sub, sub_choice, start, end, setlist_id=None, proj_path="", results=False):
+    def started(self, item_id, child, sub, sub_choice, start, end, setlist_id=None, proj_path="", results=False,
+                tie=None):
         """A setlist song was started. Anything else REAPER is asked to play goes through clear()."""
         self.now = {"item_id": item_id, "child": -1 if child is None else child, "sub": sub or 0,
                     "sub_choice": -1 if sub_choice is None else sub_choice, "start": start, "end": end,
-                    "setlist_id": setlist_id, "proj_path": proj_path, "results": bool(results)}
+                    "setlist_id": setlist_id, "proj_path": proj_path, "results": bool(results), "tie": tie}
         self._arm(time.monotonic())
         self._remember()
 
@@ -192,6 +204,11 @@ class Sequencer:
         if not active:
             return None
         region = find_region(active, regions)
+        if n.get("tie") is not None:                      # a tie breaker song is playing
+            songs = tie_songs(self.tie_entries(n.get("proj_path", "")), regions)
+            song = _at(songs, n["tie"])
+            active, region = ({}, None) if not song else (song[0], song[1])
+            soundcheck = False
         start = region["start"] if region else active.get("start", n["start"])
         end = region["end"] if region else active.get("end", n["end"])
         return {"setlist": setlist, "order": order, "i": i, "item": item, "soundcheck": soundcheck,
@@ -210,8 +227,9 @@ class Sequencer:
             return None
         item, active, start, end = ctx["item"], ctx["active"], ctx["start"], ctx["end"]
         children = item.get("children") or []
-        results = n["child"] == -1 and n["results"] and bool(children)
-        loops = bool(active.get("infiniteLoop"))
+        tie = n.get("tie")
+        results = tie is None and n["child"] == -1 and n["results"] and bool(children)
+        loops = tie is None and bool(active.get("infiniteLoop"))
         lead = LOOP_LEAD if (loops or results) else SOUNDCHECK_LEAD if ctx["soundcheck"] else AUTO_LEAD
 
         pos = state.get("position", 0.0)
@@ -253,6 +271,11 @@ class Sequencer:
             after = _at(ctx["order"], ctx["i"] + 1)
             return play(-1, item_id=after[0]["id"]) if after else {"do": "stop", "ended": True}
 
+        if tie is not None:                               # the next tie breaker song, then back to the choice
+            more = tie + 1 < len(tie_songs(self.tie_entries(n.get("proj_path", "")), state.get("regions") or []))
+            action = play(n["child"], n["sub"], n["sub_choice"])
+            action.update({"tie": tie + 1} if more else {"after_tie": True})
+            return action
         if results:                                       # the results region plays once, then the winner
             return {"do": "winner", "item_id": item["id"]}
         if loops:
@@ -280,12 +303,19 @@ class Sequencer:
             return next_song()
         return {"do": "stop", "ended": False}
 
-    def song(self, action: dict, regions: list):
-        """For a "play" action: what to start, {"start", "end", "name", "region_id", "results_item"} or None."""
+    def song(self, action: dict, regions: list, proj_path: str = ""):
+        """For a "play" action: what to start, {"start", "end", "name", "region_id"} or None."""
         found = locate(self.setlists(), action["item_id"], action.get("setlist_id"))
         if not found:
             return None
         _, order, i = found
+        if action.get("tie") is not None:
+            song = _at(tie_songs(self.tie_entries(proj_path), regions), action["tie"])
+            if not song:
+                return None
+            region = song[1]
+            return {"start": region["start"], "end": region["end"], "name": region.get("name") or "",
+                    "region_id": region.get("id") or ""}
         target = target_of(order[i][0], action["child"], action["sub"], action["sub_choice"])
         if not target:
             return None
