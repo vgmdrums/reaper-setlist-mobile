@@ -3897,9 +3897,13 @@ export default function App() {
     const items = setlistItemsRef.current;
     const id = String(args.active.id);
     const dragged = id.startsWith("region:") ? { id: "\0region" } : findNode(items, args.active.id)?.node;
+    // With every section closed there is nothing to drop INTO: it can only go above or below something at the top level.
+    const top = items.filter(x => x.isContainer && !x.disabled);
+    const allShut = top.length > 0 && top.every(x => x.collapsed);
     const spots = pointerWithin(args).filter(hit => {
       const m = /^(into|hdr):(.*)$/.exec(String(hit.id));
       if (!m || !dragged) return false;
+      if (allShut && m[2] !== "root") return false;
       if (m[2] !== "root" && !canNest(items, dragged, m[2])) return false;
       if (m[2] === "root" && !canNest(items, dragged, null)) return false;
       return !(m[1] === "hdr" && findNode(items, dragged.id)?.parent?.id === m[2]);
