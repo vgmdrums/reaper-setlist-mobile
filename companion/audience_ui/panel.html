@@ -57,6 +57,17 @@
   .rem .remtext { min-height: 70px; resize: vertical; }
   .pick input[type=number], .rem input[type=number] { width: 84px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
   .rem .remrow button { flex: 1 1 100px; }
+  .rem.closed { gap: 0; }
+  .rem .remhead { display: flex; align-items: center; gap: 10px; min-height: 48px; cursor: pointer; user-select: none; }
+  .rem .remhead .arrow { width: 18px; text-align: center; color: var(--muted, #9a9aa2); }
+  .rem .remhead .sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+  .rem .remhead .sum.empty { color: var(--muted, #9a9aa2); font-style: italic; }
+  .rem .remhead .meta { font-size: 13px; color: var(--muted, #9a9aa2); white-space: nowrap; }
+  .rem .remhead .off { color: #ff9d9d; }
+  button:disabled { opacity: .4; cursor: default; }
+  .remsave { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .remsave button { flex: 0 0 auto; min-width: 160px; min-height: 48px; }
+  .remsave .hint { margin: 0; }
   .hide { display: none !important; }
   #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: #fff; color: #111; padding: 10px 16px; border-radius: 8px; font-weight: 700; max-width: 92vw; }
 </style>
@@ -101,6 +112,7 @@
     <p class="hint warnText hide" id="remError"></p>
     <div id="reminders"></div>
     <button id="addRem">+ Add a reminder</button>
+    <div class="remsave"><button id="saveRem" class="go" disabled>Save reminders</button><span id="remState" class="hint"></span></div>
   </section>
 
   <section>
@@ -385,10 +397,12 @@ function renderTalk(s) {
     }).catch(() => { voicesLoaded = false; });
   } else if (document.activeElement !== $("talkVoice") && t.voice) $("talkVoice").value = t.voice;
 }
-// ── reminders: edited here, saved a moment after the last change ──
-let reminders = [], remDirty = false, remSaveTimer = 0;
+// ── reminders: each one folds up to a line; changes are kept until you press Save ──
+let reminders = [], remDirty = false, remOpen = new Set();
+function remState(text, bad) { $("remState").textContent = text; $("remState").classList.toggle("warnText", !!bad); }
+function setRemDirty(on) { remDirty = on; $("saveRem").disabled = !on; remState(on ? "Unsaved changes" : "", on); }
 function renderReminders(list) {
-  if (remDirty || document.activeElement?.closest?.("#reminders")) return;     // don't rebuild while typing
+  if (remDirty || document.activeElement?.closest?.("#reminders")) return;     // never rebuild over unsaved edits
   if (JSON.stringify(list) === JSON.stringify(reminders) && $("reminders").children.length === list.length) return;   // nothing new
   reminders = list.map(r => ({ ...r }));
   drawReminders();
@@ -396,7 +410,21 @@ function renderReminders(list) {
 function drawReminders() {
   const box = $("reminders");
   box.replaceChildren(...reminders.map((r, i) => {
-    const div = document.createElement("div"); div.className = "rem";
+    const open = remOpen.has(r.id);
+    const div = document.createElement("div"); div.className = "rem" + (open ? "" : " closed");
+    // the folded line: what it says, how often, whether it is on
+    const head = document.createElement("div"); head.className = "remhead";
+    const arrow = document.createElement("span"); arrow.className = "arrow"; arrow.textContent = open ? "▼" : "▶";
+    const sum = document.createElement("span"); sum.className = "sum" + (r.text.trim() ? "" : " empty"); sum.textContent = r.text.trim() || "(no message yet)";
+    const meta = document.createElement("span"); meta.className = "meta";
+    const where = r.kind === "screen" ? "screen" : "chat";
+    meta.textContent = `${where} · every ${r.every} min` + (r.enabled ? "" : " · ");
+    if (!r.enabled) { const off = document.createElement("span"); off.className = "off"; off.textContent = "OFF"; meta.append(off); }
+    head.append(arrow, sum, meta);
+    head.onclick = () => { remOpen.has(r.id) ? remOpen.delete(r.id) : remOpen.add(r.id); drawReminders(); };
+    div.append(head);
+    if (!open) return div;
+
     const kind = document.createElement("select");
     kind.append(new Option("Post in the Discord chat", "chat"), new Option("Show on the screen only", "screen"));
     kind.value = r.kind;
@@ -416,28 +444,31 @@ function drawReminders() {
     now.disabled = !r.text.trim(); now.title = now.disabled ? "Write the message first" : "";
     const del = document.createElement("button"); del.textContent = "Remove"; del.className = "warn";
     const row3 = document.createElement("div"); row3.className = "remrow"; row3.append(now, del);
-    const change = fn => () => { fn(); remDirty = true; clearTimeout(remSaveTimer); remSaveTimer = setTimeout(saveReminders, 700); };
-    kind.onchange = change(() => { r.kind = kind.value; drawReminders(); });
+    const change = fn => () => { fn(); setRemDirty(true); sum.textContent = r.text.trim() || "(no message yet)"; };
+    kind.onchange = () => { r.kind = kind.value; setRemDirty(true); drawReminders(); };
     text.oninput = change(() => { r.text = text.value; now.disabled = !r.text.trim(); now.title = now.disabled ? "Write the message first" : ""; });
     every.oninput = change(() => { r.every = Number(every.value) || 10; });
     secs.oninput = change(() => { r.secs = Number(secs.value) || 12; });
-    on.onchange = change(() => { r.enabled = on.checked; });
-    now.onclick = async () => { await saveReminders(); await send("/reminders/send", { id: r.id }, r.kind === "chat" ? "Posted in the chat" : "Sent to the screen"); };
-    del.onclick = change(() => { reminders.splice(i, 1); drawReminders(); });
+    on.onchange = () => { r.enabled = on.checked; setRemDirty(true); };
+    now.onclick = async () => { if (!(await saveReminders())) return; await send("/reminders/send", { id: r.id }, r.kind === "chat" ? "Posted in the chat" : "Sent to the screen"); };
+    del.onclick = () => { if (!confirm("Remove this reminder?")) return; reminders.splice(i, 1); remOpen.delete(r.id); setRemDirty(true); drawReminders(); };
     div.append(row1, text, row2, row3);
     return div;
   }));
 }
 async function saveReminders() {
-  clearTimeout(remSaveTimer);
+  $("saveRem").disabled = true; remState("Saving…");
   try {
     const d = await (await api("/reminders", { reminders })).json();
-    reminders = d.reminders.map(r => ({ ...r })); remDirty = false; toast("Reminders saved");
-  } catch (e) { toast(e.message); }
+    reminders = d.reminders.map(r => ({ ...r }));          // (the companion tidies them: limits, empty ones)
+    setRemDirty(false); drawReminders(); toast("Reminders saved");
+    return true;
+  } catch (e) { toast(e.message); setRemDirty(true); return false; }
 }
+$("saveRem").onclick = saveReminders;
 $("addRem").onclick = () => {
-  reminders.push({ id: Math.random().toString(36).slice(2, 10), kind: "chat", text: "", every: 10, secs: 12, enabled: true });
-  remDirty = true; drawReminders(); clearTimeout(remSaveTimer); remSaveTimer = setTimeout(saveReminders, 1500);
+  const r = { id: Math.random().toString(36).slice(2, 10), kind: "chat", text: "", every: 10, secs: 12, enabled: true };
+  reminders.push(r); remOpen.add(r.id); setRemDirty(true); drawReminders();
 };
 let listed = false;
 async function findChannels(s) {
