@@ -50,7 +50,7 @@ def _load_icon() -> Image.Image:
 class TrayApp:
     def __init__(self, get_status_fn, get_clients_fn, get_network_error_fn, get_local_url_fn, get_update_fn, check_update_fn,
                  get_usb_fn, get_sheet_folder_fn, set_sheet_folder_fn, get_phrase_fn, set_phrase_fn, set_admin_fn,
-                 set_transport_control_fn, remove_device_fn, on_quit):
+                 set_transport_control_fn, remove_device_fn, on_quit, install_update_fn=None):
         """
         get_status_fn()  -> {"reaper_connected": bool, "current_project": str|None}
         get_clients_fn() -> [{"label", "device_id", "is_admin", "can_control", "online", "last_seen"}, ...]
@@ -83,11 +83,15 @@ class TrayApp:
         self.set_transport_control = set_transport_control_fn
         self.remove_device = remove_device_fn
         self.on_quit = on_quit
+        self.install_update = install_update_fn
+        self._installing = False
         self._phrase_entry = None
         self._phrase_status_label = None
         self._update_check_button = None
         self._update_check_status_label = None
         self._checking_for_update = False
+        self._install_button = None
+        self._install_label = None
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -236,9 +240,18 @@ class TrayApp:
                      font=("Segoe UI", 10, "bold")).pack(pady=(8, 0), padx=10, anchor="w")
             tk.Label(banner, text=f"You're on {update.get('current_version', '?')}", bg="#2a2410", fg=FG_DIM,
                      font=("Segoe UI", 8)).pack(padx=10, anchor="w")
-            tk.Button(banner, text="View Release", command=lambda u=pending["url"]: webbrowser.open(u),
-                      bg=BG2, fg=ACCENT, activebackground=BG2, activeforeground=ACCENT,
-                      relief="flat", font=("Segoe UI", 9, "bold")).pack(pady=8, padx=10, fill="x")
+            if self.install_update and pending.get("asset_url"):
+                self._install_button = tk.Button(banner, text="Update now", command=self._install_update_clicked,
+                                                 bg=ACCENT, fg="#000000", activebackground=ACCENT, activeforeground="#000000",
+                                                 relief="flat", font=("Segoe UI", 10, "bold"))
+                self._install_button.pack(pady=(8, 2), padx=10, fill="x")
+                self._install_label = tk.Label(banner, text="Downloads it here and restarts the app, no browser needed.", bg="#2a2410",
+                                               fg=FG_DIM, font=("Segoe UI", 8), wraplength=360, justify="left")
+                self._install_label.pack(padx=10, pady=(0, 8), anchor="w")
+            else:
+                tk.Button(banner, text="View Release", command=lambda u=pending["url"]: webbrowser.open(u),
+                          bg=BG2, fg=ACCENT, activebackground=BG2, activeforeground=ACCENT,
+                          relief="flat", font=("Segoe UI", 9, "bold")).pack(pady=8, padx=10, fill="x")
 
         version_row = tk.Frame(win, bg=BG)
         version_row.pack(fill="x", padx=20, pady=(10, 0))
@@ -426,6 +439,38 @@ class TrayApp:
 
     def _open_local(self):
         webbrowser.open(self.get_local_url())
+
+    def _install_update_clicked(self):
+        if self._installing:
+            return
+        if not messagebox.askyesno(
+                "Update Genius SetList Mobile",
+                "The app will download the update and restart (about 10 seconds).\n\n"
+                "Don't do this while REAPER is playing or a vote is open: phones and the screen overlay will "
+                "drop for a moment.\n\nUpdate now?", parent=self._status_win):
+            return
+        self._installing = True
+        self._install_button.config(state="disabled", text="Downloading…")
+
+        def progress(done, total):
+            text = f"Downloading… {done * 100 // total}%" if total else f"Downloading… {done // 1048576} MB"
+            self.root.after(0, lambda: self._install_label.winfo_exists() and self._install_label.config(text=text, fg=FG))
+
+        def worker():
+            result = self.install_update(progress)
+            self.root.after(0, lambda: self._on_install_done(result))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_install_done(self, result):
+        if result.get("ok"):
+            if self._install_label.winfo_exists():
+                self._install_label.config(text="Installing, the app is restarting…", fg="#3ecf6e")
+            return                                   # the installer stops this app and starts the new one
+        self._installing = False
+        if self._install_button.winfo_exists():
+            self._install_button.config(state="normal", text="Update now")
+            self._install_label.config(text=result.get("error") or "The update failed.", fg="#ff6b6b")
 
     def _check_for_updates_clicked(self):
         if self._checking_for_update:

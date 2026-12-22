@@ -9,12 +9,14 @@ that logic, just gets the app running from a permanent location once.
 """
 import os
 import sys
+import time
 import shutil
 import subprocess
 import tkinter as tk
 from tkinter import messagebox
 
 APP_EXE = "GeniusSetListMobile.exe"
+SILENT = "--silent" in sys.argv
 
 
 def _bundled(filename):
@@ -52,9 +54,21 @@ def install():
     except Exception:
         pass
 
-    shutil.copy2(src, dest)
+    # an update started from inside the app: wait a moment for the old copy to be gone
+    if SILENT:
+        time.sleep(1.5)
+    for attempt in range(20 if SILENT else 1):
+        try:
+            shutil.copy2(src, dest)
+            break
+        except PermissionError:
+            if attempt >= (19 if SILENT else 0):
+                raise
+            time.sleep(0.5)
     _create_start_menu_shortcut(dest, install_dir)
     subprocess.Popen([dest], cwd=install_dir)
+    if SILENT:
+        return                                         # updating: no dialog, the new version just comes back up
 
     root = tk.Tk()
     root.withdraw()

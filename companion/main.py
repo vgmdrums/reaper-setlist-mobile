@@ -31,7 +31,7 @@ import video_window
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.11"
+APP_VERSION = "1.8.12"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -1092,7 +1092,11 @@ def _check_for_update_once() -> bool:
             data = json.loads(resp.read().decode("utf-8"))
         latest = (data.get("tag_name") or "").strip()
         if latest and _version_tuple(latest) > _version_tuple(APP_VERSION):
-            _latest_update = {"version": latest, "url": data.get("html_url") or f"https://github.com/{UPDATE_REPO}/releases/latest"}
+            # the installer attached to the release, so the app can fetch and run it itself
+            asset = next((a for a in data.get("assets") or [] if str(a.get("name", "")).lower().endswith("-setup.exe")), None) or {}
+            _latest_update = {"version": latest, "url": data.get("html_url") or f"https://github.com/{UPDATE_REPO}/releases/latest",
+                              "asset_url": asset.get("browser_download_url") or "", "size": int(asset.get("size") or 0),
+                              "sha256": str(asset.get("digest") or "").removeprefix("sha256:").lower()}
         else:
             _latest_update = None
         return True
@@ -1107,6 +1111,42 @@ def update_check_loop():
     while True:
         _check_for_update_once()
         time.sleep(6 * 3600)
+
+def install_update_for_tray(progress=None) -> dict:
+    """Downloads the installer of the newest release and runs it (it stops this app, replaces it and starts the new one).
+    progress(done_bytes, total_bytes) is called while downloading. Returns {"ok": bool, "error": str}."""
+    import hashlib, tempfile, urllib.request
+    upd = _latest_update
+    if not upd or not upd.get("asset_url"):
+        return {"ok": False, "error": "There is no update to install (or the release has no installer)."}
+    try:
+        folder = tempfile.mkdtemp(prefix="geniussetlist-update-")
+        path = os.path.join(folder, "GeniusSetListMobile-Setup.exe")
+        req = urllib.request.Request(upd["asset_url"], headers={"User-Agent": "GeniusSetListMobile"})
+        digest = hashlib.sha256()
+        done = 0
+        with urllib.request.urlopen(req, timeout=30) as resp, open(path, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or upd.get("size") or 0)
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk); digest.update(chunk); done += len(chunk)
+                if progress:
+                    progress(done, total)
+        if upd.get("size") and done != upd["size"]:
+            return {"ok": False, "error": "The download was cut short. Try again."}
+        if upd.get("sha256") and digest.hexdigest() != upd["sha256"]:
+            return {"ok": False, "error": "The download didn't match the release (checksum). Try again."}
+        with open(path, "rb") as f:
+            if f.read(2) != b"MZ":
+                return {"ok": False, "error": "The download isn't a Windows program."}
+        # detached, so it carries on when the installer stops this app
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([path, "--silent"], cwd=folder, creationflags=flags, close_fds=True)
+        return {"ok": True, "error": ""}
+    except Exception as e:
+        return {"ok": False, "error": f"Couldn't download the update: {e}"}
 
 def get_update_for_tray() -> dict:
     return {"current_version": APP_VERSION, "update": _latest_update}
@@ -1623,6 +1663,7 @@ if __name__ == "__main__":
         get_local_url_fn=get_local_url_for_tray,
         get_update_fn=get_update_for_tray,
         check_update_fn=check_for_update_now_for_tray,
+        install_update_fn=install_update_for_tray,
         get_usb_fn=get_usb_status_for_tray,
         get_sheet_folder_fn=get_sheet_folder_for_tray,
         set_sheet_folder_fn=set_sheet_folder_for_tray,
