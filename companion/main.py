@@ -27,16 +27,17 @@ import sheets
 import audience
 import announcer
 import video_window
+import sequencer
 
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.8.13"
+APP_VERSION = "1.9.0"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
 # an update the bridge has to be restarted in REAPER â€” the page says so while it reports less.
-BRIDGE_VERSION = 12
+BRIDGE_VERSION = 13
 
 # â”€â”€ Bridge file paths â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def get_reaper_resource_path() -> str:
@@ -311,14 +312,13 @@ class ConnectionManager:
         self.connections = [c for c in self.connections if c["ws"] is not ws]
 
     async def broadcast(self, msg: dict):
-        dead = []
-        for c in self.connections:
+        async def send(ws):
             try:
-                await c["ws"].send_json(msg)
+                await asyncio.wait_for(ws.send_json(msg), 1.0)
             except Exception:
-                dead.append(c["ws"])
-        for ws in dead:
-            self.disconnect(ws)
+                self.disconnect(ws)
+        for c in list(self.connections):
+            asyncio.create_task(send(c["ws"]))
 
     async def broadcast_roles(self):
         """Tell every connected device its current isAdmin/canControl â€”
@@ -354,6 +354,8 @@ class PlayRequest(BaseModel):
     sub_choice: Optional[int] = None     # ...and when that song is a folder: which of its choices (sub-choices)
     name: Optional[str] = None           # the song's name as the app shows it (the announcer's fallback)
     quantize: bool = True   # change song on the next quarter note when something is playing
+    setlist_id: Optional[str] = None
+    v: int = 0              # 2: a web app that leaves moving on to this PC (older pages did it themselves)
 
 class SeekRequest(BaseModel):
     pos: float
@@ -458,24 +460,122 @@ async def seek(req: SeekRequest):
 
 @api.post("/play", dependencies=[Depends(require_transport_control)])
 async def play(req: PlayRequest):
+    # A page from before 1.9.0 (not reloaded yet) still moves to the next song by itself: the PC does that now, so
+    # its automatic jumps (never on the beat) are dropped rather than doubled.
+    if req.v < 2 and not req.quantize and req.item_id:
+        return {"status": "ignored", "results": False}
+    return await start_song(req)
+
+async def start_song(req: PlayRequest):
     global _last_playback
     if bridge_connected():
         send_command(pos=req.start, action=1007, quantize=req.quantize)
-    results = False          # the results region: every device then asks for the winner as it ends
+    if req.item_id:
+        seq.started(req.item_id, req.child_index, req.sub_index, req.sub_choice, req.start, req.end,
+                    req.setlist_id, read_bridge_state().get("proj_path", "") if bridge_connected() else "")
+    else:
+        seq.clear()          # a region auditioned on its own: nothing follows it
+    results = False          # the results region: the winner starts as it ends
     if req.item_id:          # a setlist song starts: the announcer says it
         try:
             announcer.announce_song(_region_name(req.start, req.end) or req.name or "")
         except Exception as e:
             print(f"[announcer] {e}")
     if req.item_id:          # a setlist song marked as an audience vote posts it as it starts
-        results = audience.song_started(get_setlists_path(), req.item_id, req.child_index, req.start, req.end,
-                                        _region_name(req.start, req.end))
+        try:
+            results = audience.song_started(get_setlists_path(), req.item_id, req.child_index, req.start, req.end,
+                                            _region_name(req.start, req.end))
+        except Exception as e:
+            print(f"[audience] {e}")          # the audience features never stop the set
+        seq.set_results(results)
     msg = {"type": "playback_state", "is_playing": True,
            "region_id": req.region_id, "position": req.start,
            "item_id": req.item_id, "child_index": req.child_index, "sub_index": req.sub_index or 0, "sub_choice": -1 if req.sub_choice is None else req.sub_choice, "results": results}
     _last_playback = msg
     await manager.broadcast(msg)
     return {"status": "playing", "results": results}
+
+# ── the set runs on this PC (sequencer.py): devices can come and go ──
+_setlists_cache = (None, [])
+
+def _saved_setlists() -> list:
+    global _setlists_cache
+    path = get_setlists_path()
+    try:
+        mtime = os.path.getmtime(path)
+        if mtime != _setlists_cache[0]:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            _setlists_cache = (mtime, data if isinstance(data, list) else [])
+    except (OSError, json.JSONDecodeError):
+        pass                                  # being written: use what we had
+    return _setlists_cache[1]
+
+seq = sequencer.Sequencer(_saved_setlists,
+                          lambda: os.path.join(os.path.dirname(pairing.CONFIG_FILE), "now_playing.json"))
+
+async def _stop_set(ended: bool):
+    global _last_playback
+    seq.clear()
+    if bridge_connected():
+        send_command(action=1016)
+    audience.hub.votes.stopped()
+    msg = {"type": "playback_state", "is_playing": False, "region_id": None, "item_id": None, "child_index": -1,
+           "ended": ended}
+    _last_playback = msg
+    await manager.broadcast(msg)
+
+async def _sequence_step(action: dict):
+    if action["do"] == "loop":
+        send_command(loop_pos=action["pos"])
+        await manager.broadcast({"position": action["pos"], "is_playing": True})
+        return
+    if action["do"] == "stop":
+        await _stop_set(action["ended"])
+        return
+    if action["do"] == "winner":
+        item_id = action["item_id"]
+        try:
+            child = audience.hub.votes.winner_for(item_id).get("child_index", -1)
+        except Exception as e:
+            print(f"[sequencer] winner: {e}"); child = -1
+        setlist_id = (seq.now or {}).get("setlist_id")
+        probe = {"do": "play", "item_id": item_id, "child": child, "sub": 0, "sub_choice": -1, "setlist_id": setlist_id}
+        if child < 0 or not seq.song(probe, read_bridge_state().get("regions") or []):
+            probe["child"] = seq.selected_child(item_id)
+        action = probe
+    song = seq.song(action, read_bridge_state().get("regions") or [])
+    if not song:
+        print(f"[sequencer] can't find the next song in REAPER: {action}")
+        await _stop_set(False)                # better silent than playing on into the wrong song
+        return
+    await start_song(PlayRequest(
+        region_id=song["region_id"], start=song["start"], end=song["end"], name=song["name"],
+        item_id=action["item_id"], child_index=action["child"], sub_index=action["sub"],
+        sub_choice=action["sub_choice"], setlist_id=action.get("setlist_id"), quantize=False, v=2))
+
+async def sequence_loop():
+    restored = False
+    while True:
+        await asyncio.sleep(0.01)
+        try:
+            if not bridge_connected():
+                continue
+            state = read_bridge_state()
+            if not restored:
+                restored = True
+                if seq.now is None:
+                    seq.restore(state)
+            action = seq.tick(state)
+            if action:
+                await _sequence_step(action)
+        except Exception as e:                # never let the set's run die mid-show
+            print(f"[sequencer] {e}")
+            await asyncio.sleep(0.5)
+
+@app.on_event("startup")
+async def _start_sequencer():
+    app.state.sequencer = asyncio.create_task(sequence_loop())
 
 def _region_names() -> list:
     state = read_bridge_state() if bridge_connected() else {}
@@ -604,14 +704,12 @@ async def midi_send_cc(req: MidiSendCCRequest):
 
 @api.post("/loop-seek", dependencies=[Depends(require_transport_control)])
 async def loop_seek(req: SeekRequest):
-    if bridge_connected():
-        send_command(loop_pos=req.pos)
-    await manager.broadcast({"position": req.pos, "is_playing": True})
-    return {"status": "looped"}
+    return {"status": "ignored"}          # only pages from before 1.9.0 ask; the PC does the looping itself
 
 @api.post("/play-selected", dependencies=[Depends(require_transport_control)])
 async def play_selected():
     if not bridge_connected(): return {"status": "bridge not running"}
+    seq.clear()
     send_command(action=40718)
     time.sleep(0.08)
     send_command(action=1007)
@@ -620,6 +718,7 @@ async def play_selected():
 @api.post("/stop", dependencies=[Depends(require_transport_control)])
 async def stop():
     global _last_playback
+    seq.clear()
     if bridge_connected():
         send_command(action=1016)
     audience.hub.votes.stopped()
@@ -825,7 +924,7 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
         _is_admin = bool(device_id) and device_id in pairing.get_admin_device_ids()
         await websocket.send_json({"type": "role", "isAdmin": _is_admin,
                                    "canControl": _is_admin or (bool(device_id) and pairing.can_control_playback(device_id))})
-        await websocket.send_json(_last_playback)
+        await websocket.send_json({k: v for k, v in _last_playback.items() if k not in ("position", "is_playing", "ended")})
         while True:
             await asyncio.sleep(0.008)
             ok = bridge_connected()

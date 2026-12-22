@@ -224,3 +224,53 @@ export function dropSpot(items, node, overId) {
   if (!canNest(items, node, parentId)) return null;
   return [parentId, index];
 }
+
+// ── regions ──────────────────────────────────────────────────────────────────
+const regionName = v => String(v || "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+
+// The region a setlist entry stands for, however REAPER's regions have been moved or reordered since: by the
+// region's own identity (GUID, then REAPER's region number), never by where it sits in the list. Same rules as
+// find_region() in companion/sequencer.py.
+export function findRegion(item, regions) {
+  if (!item || !regions || !regions.length) return null;
+  const has = v => v !== undefined && v !== null && v !== "";
+  if (has(item.guid)) {
+    const hit = regions.find(r => r.guid === item.guid);
+    if (hit) return hit;
+  }
+  const name = regionName(item.name);
+  if (has(item.rid)) {
+    const hit = regions.find(r => r.rid === item.rid && regionName(r.name) === name);
+    if (hit) return hit;
+  }
+  const named = name ? regions.filter(r => regionName(r.name) === name) : [];
+  if (named.length) {
+    const same = named.find(r => r.id === item.region_id);
+    if (same) return same;
+    if (!has(item.start)) return named[0];
+    return named.reduce((a, b) => (Math.abs(b.start - item.start) < Math.abs(a.start - item.start) ? b : a));
+  }
+  // renamed: the number still says which it is (unless a GUID said otherwise: numbers of deleted regions get reused)
+  if (has(item.rid) && !(has(item.guid) && regions.some(r => r.guid))) {
+    const hit = regions.find(r => r.rid === item.rid);
+    if (hit) return hit;
+  }
+  return regions.find(r => r.id === item.region_id) || null;
+}
+
+// The entry brought up to date with its region (unchanged when the region isn't in this project).
+export function withRegion(item, r) {
+  if (!r) return item;
+  return {
+    ...item, start: r.start, end: r.end, name: r.name, color: r.color, region_id: r.id,
+    ...(r.rid !== undefined ? { rid: r.rid } : {}), ...(r.guid ? { guid: r.guid } : {}),
+  };
+}
+
+// Every song and folder (at any depth) brought up to date with the project's regions.
+export function syncRegions(items, regions) {
+  return (items || []).map(n => {
+    const node = n.isContainer ? n : withRegion(n, findRegion(n, regions));
+    return n.children ? { ...node, children: syncRegions(n.children, regions) } : node;
+  });
+}

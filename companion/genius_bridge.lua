@@ -1,4 +1,4 @@
--- Genius SetList Bridge Script v12 (song changes land on the next quarter note, without a MIDI flam; timing diagnostics; tempo + beat position; updates itself; instance id; announcer audio through REAPER's own outputs)
+-- Genius SetList Bridge Script v13 (regions carry their own ID and GUID; song changes land on the next quarter note, without a MIDI flam; timing diagnostics; tempo + beat position; updates itself; instance id; announcer audio through REAPER's own outputs)
 -- Actions > Load ReaScript > genius_bridge.lua > Run
 -- Optional: Actions > Add to startup actions
 
@@ -58,13 +58,18 @@ local function collect_regions()
   local out, ri = {}, 0
   local i = 0
   while true do
-    local retval, isrgn, pos, rend, name, _, color =
+    local retval, isrgn, pos, rend, name, number, color =
       reaper.EnumProjectMarkers3(0, i)
     if retval == 0 then break end
     if isrgn then
+      -- Which region this is, however they are moved or reordered: REAPER's own GUID for it, and its region number.
+      local ok, guid = pcall(function()
+        local found, value = reaper.GetSetProjectInfo_String(0, "MARKER_GUID:" .. i, "", false)
+        return found and value or ""
+      end)
       out[#out+1] = string.format(
-        '{"id":"r%d_%d","name":"%s","start":%.4f,"end":%.4f,"color":"%s","index":%d}',
-        ri, math.floor(pos*1000), esc(name), pos, rend, color_to_hex(color), ri)
+        '{"id":"r%d_%d","name":"%s","start":%.4f,"end":%.4f,"color":"%s","index":%d,"rid":%d,"guid":"%s"}',
+        ri, math.floor(pos*1000), esc(name), pos, rend, color_to_hex(color), ri, number, ok and esc(guid) or "")
       ri = ri + 1
     end
     i = i + 1
@@ -283,7 +288,7 @@ local function collect_state()
     proj_name = proj_path:match("([^/\\]+)%.rpp$") or ""
   end
   return string.format(
-    '{"bridge_version":12,"instance":"%s","is_playing":%s,"is_paused":%s,"position":%.4f,"proj_path":"%s","proj_name":"%s","regions":%s,"tracks":%s,"peaks":%s,"midi_devices":%s,"jump_diag":%s,"tick_gap_ms":%.1f,"qn":%.4f,"bpm":%.2f,"audio_outputs":%s,"has_sws":%s,"announce":%s}',
+    '{"bridge_version":13,"instance":"%s","is_playing":%s,"is_paused":%s,"position":%.4f,"proj_path":"%s","proj_name":"%s","regions":%s,"tracks":%s,"peaks":%s,"midi_devices":%s,"jump_diag":%s,"tick_gap_ms":%.1f,"qn":%.4f,"bpm":%.2f,"audio_outputs":%s,"has_sws":%s,"announce":%s}',
     INSTANCE,
     (play==1) and "true" or "false",
     (play==2) and "true" or "false",

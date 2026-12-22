@@ -12,7 +12,7 @@ import { CSS } from "@dnd-kit/utilities";
 import "./App.css";
 import {
   MAX_NEST, findNode, updateNode, removeNode, insertNode, insertAfter, isInside, canNest, canAddSection,
-  playOrder, sequence, targetOf, itemsOf, sections, mapSections, moveNode, dropSpot, isBranch,
+  playOrder, sequence, targetOf, itemsOf, sections, mapSections, moveNode, dropSpot, isBranch, findRegion, withRegion, syncRegions,
 } from "./setlistTree";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -675,7 +675,7 @@ function RelinkModal({ setlist, onSave, onClose }) {
   );
 }
 
-function ProjectDrawer({ setlist, onUpdateRpp, onClose, tracks, clickTrackIdx, mainTrackIdx, onClickTrack, onMainTrack, autoAdvance, onAutoAdvance, availableMidi, onUpdateMidiDevices }) {
+function ProjectDrawer({ setlist, onUpdateRpp, onClose, tracks, clickTrackIdx, onClickTrack, autoAdvance, onAutoAdvance, availableMidi, onUpdateMidiDevices }) {
   const [fetching,      setFetching]      = useState(false);
   const [flash,         setFlash]         = useState(false);
 
@@ -720,14 +720,6 @@ function ProjectDrawer({ setlist, onUpdateRpp, onClose, tracks, clickTrackIdx, m
 
             <label className="sd-label" style={{marginTop: 20}}>CLICK TRACK</label>
             <select className="sd-select" value={clickTrackIdx} onChange={e => onClickTrack(Number(e.target.value))}>
-              <option value={-1}>— None</option>
-              {(tracks || []).map(t => (
-                <option key={t.index} value={t.index}>{t.name || `Track ${t.index + 1}`}</option>
-              ))}
-            </select>
-
-            <label className="sd-label" style={{marginTop: 12}}>MAIN TRACKS</label>
-            <select className="sd-select" value={mainTrackIdx} onChange={e => onMainTrack(Number(e.target.value))}>
               <option value={-1}>— None</option>
               {(tracks || []).map(t => (
                 <option key={t.index} value={t.index}>{t.name || `Track ${t.index + 1}`}</option>
@@ -827,7 +819,7 @@ function ProjectDrawer({ setlist, onUpdateRpp, onClose, tracks, clickTrackIdx, m
 // Console Drawer — diagnostics and reapy setup
 // ─────────────────────────────────────────────────────────────────────────────
 // ─────────────────────────────────────────────────────────────────────────────
-function ConsoleDrawer({ onClose, onHelp, trackPeaks, clickTrackIdx, mainTrackIdx, tracks }) {
+function ConsoleDrawer({ onClose, onHelp, trackPeaks, clickTrackIdx, tracks }) {
   const [diagData,    setDiagData]    = useState(null);
   const [diagLoading, setDiagLoading] = useState(false);
   const [configuring, setConfiguring] = useState(false);
@@ -887,8 +879,6 @@ function ConsoleDrawer({ onClose, onHelp, trackPeaks, clickTrackIdx, mainTrackId
         addLog("sep", "--- Track assignments -------------------------");
         addLog(clickTrackIdx >= 0 ? "ok" : "warn",
           `Click track: ${clickTrackIdx >= 0 ? `#${clickTrackIdx} (${tracks[clickTrackIdx]?.name || "?"})` : "NOT ASSIGNED — open setlist settings"}`);
-        addLog(mainTrackIdx >= 0 ? "ok" : "warn",
-          `Main tracks: ${mainTrackIdx >= 0 ? `#${mainTrackIdx} (${tracks[mainTrackIdx]?.name || "?"})` : "NOT ASSIGNED — open setlist settings"}`);
         if (trackPeaks.length > 0) {
           addLog("ok", `Frontend receiving peaks: ${trackPeaks.length} tracks`);
         } else {
@@ -1202,22 +1192,6 @@ function SongSearch({ regions, recentNames, onChoose, onClose, title = "FIND A S
 // Uses Web Audio API to capture system audio (requires browser support)
 // ─────────────────────────────────────────────────────────────────────────────
 // dB scale: -50 dBFS (floor) to +12 dBFS (ceiling)
-const DB_MIN = -50;
-const DB_MAX = 12;
-const DB_RANGE = DB_MAX - DB_MIN; // 62
-
-function ampToPos(amp) {
-  if (!amp || amp <= 0) return 0;
-  const db = 20 * Math.log10(amp);
-  return Math.max(0, Math.min(1, (db - DB_MIN) / DB_RANGE));
-}
-
-function ampToDb(amp) {
-  if (!amp || amp <= 0) return null;
-  return 20 * Math.log10(amp);
-}
-
-// -6 dBFS threshold: 10^(-6/20) ≈ 0.5012
 const CLICK_THRESHOLD = Math.pow(10, -6 / 20);
 
 // The green "now playing" light. With a click track chosen it blinks on each click that track actually plays (so it follows
@@ -1250,75 +1224,6 @@ function PlayingDot({ playing, beat, clickLevel }) {
     className={`mstage-live-dot${playing ? (flashing ? " on" : " on loop") : ""}`}
     style={{ "--beat": `${byClick ? 0.3 : beatSecs}s` }}
     aria-label={playing ? "Playing" : "Not playing"} />;
-}
-
-function ClickFlash({ level, stage }) {
-  const prevRef = useRef(0);
-  const cur = level || 0;
-  const prev = prevRef.current;
-  // Light on rising edge only — turn off immediately when level starts to drop
-  const lit = cur > CLICK_THRESHOLD && cur >= prev;
-  prevRef.current = cur;
-  const noTrack = level === undefined;
-  return (
-    <div className={`click-flash${lit ? " lit" : ""}${noTrack ? " no-track" : ""}${stage ? " stage" : ""}`} title="CLICK TRACK">
-      <svg className="click-flash-icon" viewBox="0 0 10 18" aria-hidden="true" fill="currentColor">
-        <polygon points="5,0 10,18 0,18" />
-      </svg>
-    </div>
-  );
-}
-
-function VUMeter({ label, level: externalLevel }) {
-  const [pos,     setPos]     = useState(0); // normalized 0–1 on dB scale
-  const [peakPos, setPeakPos] = useState(0);
-  const peakTimer = useRef(null);
-
-  // Real level from Reaper (linear amplitude, 1.0 = 0 dBFS, ~3.98 = +12 dBFS)
-  // externalLevel is undefined when no track is assigned → meter stays at 0
-  useEffect(() => {
-    setPos(externalLevel !== undefined ? ampToPos(externalLevel) : 0);
-  }, [externalLevel]);
-
-  // Peak hold
-  useEffect(() => {
-    if (pos > peakPos) {
-      setPeakPos(pos);
-      clearTimeout(peakTimer.current);
-      peakTimer.current = setTimeout(() => setPeakPos(0), 1500);
-    }
-  }, [pos]);
-
-  const SEGMENTS = 40;
-  const segments = Array.from({length: SEGMENTS}, (_, i) => {
-    const segPos = i / SEGMENTS;
-    const segDb  = DB_MIN + segPos * DB_RANGE;
-    const lit    = pos >= segPos;
-    const isPeak = peakPos > 0 && Math.abs(peakPos - segPos) < (1 / SEGMENTS);
-    const isHot  = segDb >= 0;          // 0 dBFS to +12 dBFS → red
-    const isWarm = segDb >= -6;         // -6 dBFS to 0 dBFS → yellow
-    return { lit, isPeak, isHot, isWarm };
-  }).reverse(); // top = loudest
-
-  const noTrack = externalLevel === undefined;
-  const dbVal   = noTrack ? null : ampToDb(externalLevel);
-  const dbText  = noTrack ? "NO TRK" : dbVal === null ? "-∞" : `${dbVal >= 0 ? "+" : ""}${dbVal.toFixed(1)}`;
-
-  return (
-    <div className={`vu-meter${noTrack ? " vu-notrack" : " vu-connected"}`}>
-      <div className="vu-label">{label}</div>
-      <div className="vu-bar">
-        {segments.map((seg, i) => (
-          <div key={i} className={
-            "vu-seg" +
-            (seg.lit    ? (seg.isHot ? " hot" : seg.isWarm ? " warm" : " lit") : "") +
-            (seg.isPeak ? " peak" : "")
-          } />
-        ))}
-      </div>
-      <div className="vu-db">{dbText}</div>
-    </div>
-  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2154,7 +2059,7 @@ function MobileStageView({
   isPlaying, position, stageElapsed, stageTotalTime,
   stageCollapsed, toggleStageCollapsed, getLiveItem, onCollapseAll, onExpandAll,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
-  playItem, clickTrackIdx, mainTrackIdx, trackPeaks, canControl,
+  playItem, clickTrackIdx, trackPeaks, canControl,
   onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, beat, companionVersion, onSheetViewerChange, settings, vote,
 }) {
   const [viewing, setViewing] = useState(null);   // { song, file } while the chart viewer is open
@@ -2503,21 +2408,11 @@ function MobileStageView({
   }
 
   const clickLevel = clickTrackIdx >= 0 ? trackPeaks[clickTrackIdx] : undefined;
-  const mainLevel = mainTrackIdx >= 0 ? trackPeaks[mainTrackIdx] : undefined;
   const setPct = stageTotalTime > 0 ? Math.min(100, (stageElapsed / stageTotalTime) * 100) : 0;
 
   return (
     <div className="mstage" style={{ "--list-zoom": listZoom / 100 }}>
       <div className="mstage-setprog"><div className="mstage-setprog-fill" style={{ width: `${setPct}%` }} /></div>
-
-      {(clickLevel !== undefined || mainLevel !== undefined) && (
-        <div className="mstage-meters">
-          {clickLevel !== undefined && <ClickFlash level={clickLevel} />}
-          {mainLevel !== undefined && (
-            <div className="mstage-vu-bar"><div className="mstage-vu-fill" style={{ width: `${Math.min(100, mainLevel * 100)}%` }} /></div>
-          )}
-        </div>
-      )}
 
       <div className="mstage-body">
       {(() => {
@@ -2725,7 +2620,6 @@ export default function App() {
   const [tracks,        setTracks]       = useState([]);
   const [trackPeaks,    setTrackPeaks]   = useState([]);
   const [clickTrackIdx, setClickTrackIdx]= useState(-1);
-  const [mainTrackIdx,  setMainTrackIdx] = useState(-1);
 
   // ── MIDI devices (available from bridge) ────────────────────────────────────
   const [midiDevices, setMidiDevices] = useState([]);
@@ -2840,6 +2734,8 @@ export default function App() {
   }
   useEffect(() => { fetchSheetsRef.current = fetchSheets; });
   const activeProjIdxRef = useRef(0);
+  const projPathRef = useRef("");         // the .rpp REAPER has open
+  const lastPlaybackRef = useRef(null);   // what the PC last said is playing
   const refreshSetlistsRef = useRef(null);
 
   function connectWS() {
@@ -2871,14 +2767,7 @@ export default function App() {
         }
       }
       if (m.is_playing !== undefined) { reaperIsPlayingRef.current = m.is_playing; setIsPlaying(m.is_playing); }
-      if (m.position   !== undefined) {
-        // A real update inside the song we just started (not the server echoing our own
-        // play request) means REAPER has caught up.
-        const t = playTargetRef.current;
-        if (awaitingFreshPosRef.current && t && m.type !== "playback_state"
-            && m.position >= t.start - 1 && m.position < t.end - 0.1) awaitingFreshPosRef.current = false;
-        setPosition(m.position);
-      }
+      if (m.position   !== undefined) setPosition(m.position);
       if (m.peaks      !== undefined) setTrackPeaks(m.peaks);
       if (m.bridge_latest !== undefined && m.bridge_version) {
         // "restart the bridge" shows only once an old version has been reported steadily for a few seconds,
@@ -2899,7 +2788,8 @@ export default function App() {
         if (idx >= 0) { setCurrentIndex(idx); setCurrentChildIndex(-1); setFocusedIndex(idx); setFocusedNestedItemId(null); setFocusedSCItemId(null); }
       }
       // Sync playback selection from another client (e.g. mobile)
-      if (m.type === "playback_state") resultsRef.current = m.results ? m.item_id : null;
+      if (m.type === "playback_state") lastPlaybackRef.current = m.item_id ? m : null;
+      if (m.type === "playback_state" && m.ended) setCurrentIndex(-1);      // the set is over
       if (m.type === "playback_state" && m.item_id) {
         const idx = playbackItemsRef.current.findIndex(i => i.id === m.item_id);
         if (idx >= 0) {
@@ -2973,6 +2863,7 @@ export default function App() {
       if (!d || d.length === 0) { setRegions([]); return; }
       const act = d.find(p => p.active) || d[0];
       const idx = act?.index ?? 0;
+      projPathRef.current = act?.path || "";
       setActiveProjIdx(idx);
       activeProjIdxRef.current = idx;
       fetchRegions(idx);
@@ -2990,32 +2881,22 @@ export default function App() {
     finally { setLoadingR(false); }
   }
 
+  // The saved setlists follow their regions around (moved, reordered, renamed). Only the setlists of the project
+  // REAPER has open: another project's regions must never be matched against them.
   function syncSetlistPositions(regions) {
     if (!allSetlists || allSetlists.length === 0) return;
-    // Index by both id and enumeration index so we can find regions even after they've moved
-    const byId    = {};
-    const byIndex = {};
-    regions.forEach(r => { byId[r.id] = r; byIndex[r.index] = r; });
-
-    function syncItem(item) {
-      if (item.isContainer) {
-        return { ...item, children: (item.children || []).map(syncItem) };
-      }
-      if (item.isFolder) {
-        const r = byId[item.region_id] ?? (item.region_index !== undefined ? byIndex[item.region_index] : undefined);
-        const base = r ? { ...item, start: r.start, end: r.end, name: r.name, color: r.color, region_id: r.id, region_index: r.index } : item;
-        return { ...base, children: (item.children || []).map(syncItem) };
-      }
-      const r = byId[item.region_id] ?? (item.region_index !== undefined ? byIndex[item.region_index] : undefined);
-      if (!r) return item;
-      return { ...item, start: r.start, end: r.end, name: r.name, color: r.color, region_id: r.id, region_index: r.index };
-    }
-
-    const updated = allSetlists.map(setlist => ({
-      ...setlist,
-      items: (setlist.items || []).map(syncItem),
-    }));
-
+    const norm = p => String(p || "").replace(/\\/g, "/").toLowerCase();
+    const open = norm(projPathRef.current);
+    let changed = false;
+    const updated = allSetlists.map(setlist => {
+      const mine = setlist.rppPath ? !!open && norm(setlist.rppPath) === open : setlist.id === activeSetlistId;
+      if (!mine) return setlist;
+      const items = syncRegions(setlist.items || [], regions);
+      if (JSON.stringify(items) === JSON.stringify(setlist.items || [])) return setlist;
+      changed = true;
+      return { ...setlist, items };
+    });
+    if (!changed) return;
     setAllSetlists(updated);
     saveAllSetlistsToDisk(updated);
   }
@@ -3098,7 +2979,7 @@ export default function App() {
     // A section is highlighted: the region goes into it (at its end).
     const hl = focusedContainerIdRef.current;
     if (hl && findNode(setlistItemsRef.current, hl)?.node.isContainer) { addToContainer(hl, region); return; }
-    const newItem = { ...region, id: uid(), region_id: region.id, region_index: region.index };
+    const newItem = { ...region, id: uid(), region_id: region.id };
     pendingFocusIdRef.current = newItem.id;      // …and it becomes the selected song once it's in the list
     const focusedId = focusedIndexRef.current >= 0 ? playbackItemsRef.current[focusedIndexRef.current]?.id : null;
     const focusedItem = focusedId ? playbackItemsRef.current.find(i => i.id === focusedId) : null;
@@ -3155,7 +3036,7 @@ export default function App() {
   function addChildToFolder(folderId) {
     const region = filteredRef.current[highlightedIdxRef.current];
     if (!region) return;
-    const child = { ...region, id: uid(), region_id: region.id, region_index: region.index };
+    const child = { ...region, id: uid(), region_id: region.id };
     mutateSetlist(items => updateNode(items, folderId, n => ({ ...n, children: [...(n.children || []), child] })));
   }
 
@@ -3196,7 +3077,7 @@ export default function App() {
   }
 
   function addToContainer(containerItemId, region) {
-    const newItem = { ...region, id: uid(), region_id: region.id, region_index: region.index };
+    const newItem = { ...region, id: uid(), region_id: region.id };
     pendingFocusIdRef.current = newItem.id;
     mutateSetlist(items => {
       const found = findNode(items, containerItemId);
@@ -3301,22 +3182,19 @@ export default function App() {
   function replaceRegion(itemId, region) {
     mutateSetlist(items => updateNode(items, itemId, item => ({
       ...item, name: region.name, start: region.start, end: region.end, color: region.color,
-      region_id: region.id, region_index: region.index,
+      region_id: region.id, rid: region.rid, guid: region.guid,
     })));
   }
 
   // ── Playback ───────────────────────────────────────────────────────────────
   // quantize: when something is already playing, the bridge waits for the next quarter
-  // note before jumping to this song. Automatic advance at a song's end passes false —
-  // that jump is already due on the song's last beat, and waiting could slip past it.
+  // note before jumping to this song. What happens at the song's END is not decided here: the PC
+  // runs the set (companion/sequencer.py) and tells every screen, so a screen can come and go.
   async function playItem(item, index, childIndex = -1, updateFocus = true, quantize = true, subIndex = 0, subChild = -1) {
     if (!canControl) return; // view-only device — tray revoked Play/Stop
     const targetItem = targetOf(item, childIndex, subIndex, subChild);     // (a choice that is a section plays its songs in turn)
     if (!targetItem) return;
     const live = getLiveItem(targetItem);
-    positionConfirmedRef.current = false; // require position to settle before gate can fire
-    awaitingFreshPosRef.current = true;
-    playTargetRef.current = { start: live.start, end: live.end, at: Date.now() };
     setCurrentIndex(index);
     setCurrentChildIndex(childIndex);
     setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
@@ -3334,27 +3212,12 @@ export default function App() {
     }
     setIsPlaying(true);
     setPosition(live.start);
-    resultsRef.current = null;
     try {
-      const r = await fetch(`${API}/play`, {
+      await fetch(`${API}/play`, {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, sub_index: subIndex, sub_choice: subChild, quantize, name: live.name }),
+        body: JSON.stringify({ region_id: targetItem.region_id, start: live.start, end: live.end, item_id: item.id, child_index: childIndex, sub_index: subIndex, sub_choice: subChild, quantize, name: live.name, setlist_id: activeSetlistId, v: 2 }),
       });
-      // the vote results region: when it ends, the winning song starts
-      if ((await r.json()).results) resultsRef.current = item.id;
     } catch(e) { console.error(e); }
-  }
-
-  // The results region is over: start the song in this folder that won the audience vote.
-  async function playWinner(item, index) {
-    resultsRef.current = null;
-    let child = -1;
-    try {
-      const r = await fetch(`${API}/results-winner?item_id=${encodeURIComponent(item.id)}`);
-      child = (await r.json()).child_index ?? -1;
-    } catch(e) { console.error(e); }
-    if (!(item.children || [])[child]) child = item.selectedChildIdx ?? 0;
-    playItem(item, index, child, true, false);
   }
 
   async function pausePlayback() {
@@ -3456,106 +3319,6 @@ export default function App() {
     if (playbackItems[fi]) playItem(playbackItems[fi], fi);
   }
 
-  // Gate prevents the auto-advance effect from firing more than once per trigger window.
-  const autoAdvanceFiredRef = useRef(false);
-  const resultsRef = useRef(null);      // id of the folder playing as the vote results region
-  // Requires position to be clearly inside the region before the gate can fire.
-  // Prevents a stale WebSocket position (from the previous item) from triggering advance
-  // immediately after advancing to a duplicate song (same region, same end time).
-  const positionConfirmedRef = useRef(false);
-  // playItem() sets the position optimistically to the new song's start, then REAPER's
-  // old position can still arrive for a moment. With back-to-back regions that stale
-  // position (the song we just left, a second or so in) sits right after the NEW
-  // song's end, so it looked like "the song just ended" and auto-advanced straight
-  // back — Prev appeared to do nothing. So after a play request the position isn't
-  // trusted until a real update lands inside the new song (or 3 s pass).
-  const awaitingFreshPosRef = useRef(false);
-  const playTargetRef = useRef(null);   // { start, end, at } of the song just started
-
-  // Auto-advance / region-end stop
-  useEffect(() => {
-    if (currentIndex < 0) return;
-    const items = playbackItems;
-    const item = items[currentIndex];
-    if (!item) return;
-    // Determine active item: child or top-level
-    const activeItem = currentChildIndex >= 0 && item.children?.[currentChildIndex]
-      ? targetOf(item, currentChildIndex, currentSubIndex, currentSubChild)
-      : item;
-    if (!activeItem) return;
-    const live = getLiveItem(activeItem);
-    if (!live) return;
-    // The thing that plays loops if IT is set to (a top-level song, or a choice / a song inside a choice /
-    // a sub-choice: wherever it sits)
-    const loops = !!activeItem.infiniteLoop;
-    // Infinite loop fires slightly early to seek before Reaper stops at region end
-    const isResults = currentChildIndex === -1 && resultsRef.current === item.id && (item.children || []).length > 0;
-    const triggerOffset = loops || isResults ? 0.3 : 0.1;
-    // Before the trigger window: reset gate and confirm position
-    if (position < live.end - triggerOffset) {
-      autoAdvanceFiredRef.current = false;
-      const t = playTargetRef.current;
-      const awaiting = awaitingFreshPosRef.current && t && Date.now() - t.at < 3000;
-      if (!awaiting) positionConfirmedRef.current = true; // position is genuinely inside this region
-      return;
-    }
-    // Well past the end: reset gate (seek may have overshot)
-    // Don't reset for infinite loops — keep gate locked until position is confirmed back near start
-    if (position > live.end + 2.0) {
-      if (!loops) autoAdvanceFiredRef.current = false;
-      return;
-    }
-    // The results region plays once (even if set to loop), then the winner
-    if (isResults) {
-      if (!positionConfirmedRef.current || autoAdvanceFiredRef.current) return;
-      autoAdvanceFiredRef.current = true;
-      positionConfirmedRef.current = false;
-      playWinner(item, currentIndex);
-      return;
-    }
-    // In trigger window — infinite loop fires even if Reaper already stopped (race condition fix)
-    if (loops) {
-      if (!positionConfirmedRef.current) return;
-      if (autoAdvanceFiredRef.current) return;
-      autoAdvanceFiredRef.current = true;
-      positionConfirmedRef.current = false; // require re-confirmation after seek before next trigger
-      const liveLoop = getLiveItem(activeItem);
-      fetch(`${API}/loop-seek`, {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ pos: liveLoop.start }),
-      }).catch(() => {});
-      return;
-    }
-    // All other auto-advance requires Reaper to be actively playing
-    if (!isPlaying) return;
-    if (!positionConfirmedRef.current) return; // WS position may be stale from previous item
-    if (autoAdvanceFiredRef.current) return;   // already fired for this window
-    autoAdvanceFiredRef.current = true;
-    if (item.isFolder && currentChildIndex === -1 && (item.children || []).length > 0) {
-      if (!item.keycommand) {
-        // Non-keycommand folder: auto-play selected child
-        playItem(item, currentIndex, item.selectedChildIdx ?? 0, true, false);
-      }
-      // keycommand folders wait for key press, do nothing here
-    } else if (currentChildIndex >= 0) {
-      // A choice that is a section: its next song; otherwise (or after its last) on to the next item
-      const choice = item.children?.[currentChildIndex];
-      const seq = choice?.isContainer ? sequence(choice) : [];
-      const here = seq[currentSubIndex];
-      if (here && here.isFolder && currentSubChild === -1 && (here.children || []).length > 0) {
-        // a folder inside the choice: its own region is over. A key command folder waits for a pick (a sub-choice);
-        // another folder plays its selected one.
-        if (!here.keycommand) playItem(item, currentIndex, currentChildIndex, true, false, currentSubIndex, here.selectedChildIdx ?? 0);
-      } else if (choice?.isContainer && currentSubIndex + 1 < seq.length) {
-        playItem(item, currentIndex, currentChildIndex, true, false, currentSubIndex + 1);
-      } else playNext();
-    } else if (autoAdvance) {
-      playNext();
-    } else {
-      stopPlayback();
-    }
-  }, [position, autoAdvance, isPlaying, currentIndex, currentChildIndex, currentSubIndex, currentSubChild]);
-
   // ── Global keyboard nav — works in both edit and stage modes ─────────────
   // Uses a ref so the closure always sees current state
   const focusedIndexRef           = useRef(-1);
@@ -3577,16 +3340,14 @@ export default function App() {
   useEffect(() => { regionsRef.current        = regions; },        [regions]);
   useEffect(() => { toggleContainerCollapsedRef.current = toggleContainerCollapsed; });
 
-  // Always look up live region positions from Reaper rather than stale stored values.
-  // Match by region_id first; fall back to region_index (stable enumeration order)
-  // because region IDs embed position and change when a region is moved in Reaper.
+  // Always look up live region positions from Reaper rather than stale stored values (by the region's own ID,
+  // see findRegion).
   function getLiveItem(item) {
-    if (!item) return item;
-    if (item.isContainer) return item;
-    const regs = regionsRef.current;
-    const r = regs.find(r => r.id === item.region_id)
-           ?? (item.region_index !== undefined ? regs.find(r => r.index === item.region_index) : undefined);
-    return r ? { ...item, start: r.start, end: r.end, name: r.name, color: r.color, region_id: r.id } : item;
+    if (!item || item.isContainer) return item;
+    const r = findRegion(item, regionsRef.current);
+    if (!r) return item;
+    const { rid, guid, ...live } = withRegion(item, r);      // (ids are saved by the sync, not here)
+    return { ...live, ...(item.rid !== undefined ? { rid: item.rid } : {}), ...(item.guid ? { guid: item.guid } : {}) };
   }
 
   // Helper: effective duration for Pick A Cover items uses the selected child (timingChildIdx = selectedChildIdx, default 0)
@@ -3918,7 +3679,7 @@ export default function App() {
     if (String(active.id).startsWith("region:")) {
       const region = active.data.current?.region;
       if (!region) return;
-      const node = { ...region, id: uid(), region_id: region.id, region_index: region.index };
+      const node = { ...region, id: uid(), region_id: region.id };
       mutateSetlist(items => {
         const spot = dropSpot(items, node, over.id);
         if (!spot) return items;
@@ -4025,7 +3786,7 @@ export default function App() {
     });
     const pb = playbackItemsRef.current;
     const anchorItem = (focusedIndex >= 0 ? pb[focusedIndex] : null) || (currentIndex >= 0 ? pb[currentIndex] : null);
-    const newItem = { ...region, id: uid(), region_id: region.id, region_index: region.index };
+    const newItem = { ...region, id: uid(), region_id: region.id };
     const at = anchorItem ? pb.findIndex(p => p.id === anchorItem.id) + 1 : pb.length;
     mutateSetlist(items => insertAfterItem(items, anchorItem?.id, newItem));
     playItem(newItem, at);
@@ -4127,7 +3888,6 @@ export default function App() {
   useEffect(() => {
     if (activeSetlist) {
       setClickTrackIdx(activeSetlist.clickTrackIdx ?? -1);
-      setMainTrackIdx(activeSetlist.mainTrackIdx  ?? -1);
       setAutoAdvance(activeSetlist.autoAdvance ?? true);
       let last = "collapsed";
       try { last = localStorage.getItem(STAGE_COLLAPSE_KEY) || "collapsed"; } catch { /* private mode */ }
@@ -4148,11 +3908,6 @@ export default function App() {
   function handleClickTrack(idx) {
     setClickTrackIdx(idx);
     const next = allSetlists.map(s => s.id === activeSetlistId ? {...s, clickTrackIdx: idx} : s);
-    setAllSetlists(next); saveAllSetlistsToDisk(next);
-  }
-  function handleMainTrack(idx) {
-    setMainTrackIdx(idx);
-    const next = allSetlists.map(s => s.id === activeSetlistId ? {...s, mainTrackIdx: idx} : s);
     setAllSetlists(next); saveAllSetlistsToDisk(next);
   }
   // Derived: are all containers collapsed? (used for single-toggle button)
@@ -4190,19 +3945,6 @@ export default function App() {
   const scElapsed = scLiveItem ? Math.max(0, Math.min(position - (scLiveItem.start || 0), scTotal)) : 0;
   const scRemaining = Math.max(0, scTotal - scElapsed);
 
-  // ── Auto-stop when a soundcheck item reaches its end ───────────────────
-  const scStopTriggeredRef = useRef(null);
-  useEffect(() => {
-    const cur = currentIndex >= 0 ? playbackItems[currentIndex] : null;
-    if (!isPlaying || !cur?._isSoundcheck) { scStopTriggeredRef.current = null; return; }
-    if (scStopTriggeredRef.current === cur.id) return;
-    const live = getLiveItem(cur);
-    if (live?.end && position >= live.end - 0.15) {
-      scStopTriggeredRef.current = cur.id;
-      fetch(`${API}/stop`, { method: "POST" });
-    }
-  }, [position]);
-
   // Where Next/Prev start from: the playing song, or — when stopped — the selected one.
   const navIndex = isPlaying ? currentIndex : (focusedIndex >= 0 ? focusedIndex : currentIndex);
 
@@ -4213,6 +3955,15 @@ export default function App() {
     pendingFocusIdRef.current = null;
     const idx = playbackItems.findIndex(p => p.id === id);
     if (idx >= 0) { setFocusedIndex(idx); setFocusedNestedItemId(null); setFocusedSCItemId(null); }
+  }, [playbackItems]);
+  // Opened (or reconnected) in the middle of the show: once the setlist is here, show what the PC is playing.
+  useEffect(() => {
+    const m = lastPlaybackRef.current;
+    if (!m || currentIndex >= 0) return;
+    const idx = playbackItems.findIndex(p => p.id === m.item_id);
+    if (idx < 0) return;
+    setCurrentIndex(idx); setCurrentChildIndex(m.child_index ?? -1);
+    setCurrentSubIndex(m.sub_index ?? 0); setCurrentSubChild(m.sub_choice ?? -1);
   }, [playbackItems]);
   // A setlist was chosen: its first song is selected.
   useEffect(() => {
@@ -4778,10 +4529,6 @@ export default function App() {
         </section>
         </DndContext>
       </main>
-        <aside className="vu-panel">
-          <ClickFlash level={clickTrackIdx >= 0 ? trackPeaks[clickTrackIdx] : undefined} />
-          <VUMeter label="TRACKS" level={mainTrackIdx >= 0 ? trackPeaks[mainTrackIdx] : undefined} />
-        </aside>
       </div>}
 
       {/* ── Stage view ── */}
@@ -4798,7 +4545,7 @@ export default function App() {
           stageCollapsed={stageCollapsed} toggleStageCollapsed={toggleStageCollapsed} getLiveItem={getLiveItem}
           onCollapseAll={collapseAllStage} onExpandAll={expandAllStage}
           setFocusedIndex={setFocusedIndex} setFocusedSCItemId={setFocusedSCItemId} setFocusedNestedItemId={setFocusedNestedItemId}
-          playItem={playItem} clickTrackIdx={clickTrackIdx} mainTrackIdx={mainTrackIdx} trackPeaks={trackPeaks}
+          playItem={playItem} clickTrackIdx={clickTrackIdx} trackPeaks={trackPeaks}
           canControl={canControl}
           onPlayPause={handleTransportPlayPause} onStop={stopPlayback} onNext={() => stepSong(1)} onPrev={() => stepSong(-1)}
           reaperConnected={reaperConnected} wsConnected={wsConnected} sheets={sheets}
@@ -4941,8 +4688,8 @@ export default function App() {
           onUpdateRpp={updateRpp}
           onClose={() => setShowProject(false)}
           tracks={tracks}
-          clickTrackIdx={clickTrackIdx} mainTrackIdx={mainTrackIdx}
-          onClickTrack={handleClickTrack} onMainTrack={handleMainTrack}
+          clickTrackIdx={clickTrackIdx}
+          onClickTrack={handleClickTrack}
           autoAdvance={autoAdvance} onAutoAdvance={handleAutoAdvance}
           availableMidi={midiDevices}
           onUpdateMidiDevices={handleUpdateSetlistMidi} />
@@ -4952,7 +4699,7 @@ export default function App() {
         <ConsoleDrawer onClose={() => setShowConsole(false)}
           onHelp={() => { setShowConsole(false); fetchInstructions(); }}
           trackPeaks={trackPeaks} clickTrackIdx={clickTrackIdx}
-          mainTrackIdx={mainTrackIdx} tracks={tracks} />
+          tracks={tracks} />
       )}
 
       {showDrawer && (
