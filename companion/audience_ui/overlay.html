@@ -30,13 +30,12 @@
   .spot img { height: 6vmin; width: auto; vertical-align: -1.2vmin; }
   .spot.gone { opacity: 0; }
   /* a reminder from the show runner: a banner along the bottom, on the screen only */
-  #notice { position: absolute; left: 0; right: 0; bottom: 5vmin; display: flex; justify-content: center; pointer-events: none; z-index: 6; }
-  .note { box-sizing: border-box; max-width: 88vw; padding: 2vmin 4vmin; border-radius: 2.4vmin; text-align: center;
-          background: rgba(10, 8, 14, .92); border: .6vmin solid #facc15; color: #fff; font-size: 4.4vmin; font-weight: 800;
-          line-height: 1.25; overflow-wrap: anywhere; box-shadow: 0 0 4vmin rgba(250, 204, 21, .45), 0 1.4vmin 4vmin rgba(0, 0, 0, .6);
+  #notice { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 6; }
+  .note { box-sizing: border-box; max-width: 90vw; text-align: center; color: #fff; font-size: 7vmin; font-weight: 900; line-height: 1.2;
+          white-space: pre-wrap; overflow-wrap: anywhere; text-shadow: 0 .3vmin 0 #000, 0 0 1.2vmin #000, 0 0 3.5vmin rgba(0, 0, 0, .9);
           animation: note-in .5s cubic-bezier(.2, 1.4, .4, 1) both; transition: opacity .6s; }
   .note.gone { opacity: 0; }
-  @keyframes note-in { from { opacity: 0; transform: translateY(6vmin) scale(.9); } }
+  @keyframes note-in { from { opacity: 0; transform: scale(.85); } }
   @keyframes spot-in { from { opacity: 0; transform: translateX(-50%) scale(.4); } }
   /* a running vote: a results bar across the top, and "vote now" filling the middle when it opens */
   .bar { position: absolute; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: .8vmin;
@@ -219,6 +218,8 @@ function clearAll() {
 }
 function addNotice(ev) {
   const card = el("div", "note", ev.text);
+  const n = (ev.text || "").length;                                   // longer words, smaller type, so all of it fits on the screen
+  card.style.fontSize = (n <= 40 ? 9 : n <= 100 ? 7 : n <= 200 ? 5.5 : n <= 350 ? 4.4 : 3.6) + "vmin";
   $("notice").replaceChildren(card);
   setTimeout(() => { card.classList.add("gone"); setTimeout(() => card.remove(), 700); }, (ev.secs || 12) * 1000);
 }
