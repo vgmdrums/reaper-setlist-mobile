@@ -118,9 +118,9 @@
         font-size: calc(3.1vmin * var(--sz)); font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; text-align: left;
         box-shadow: 0 .8vmin 2vmin rgba(0, 0, 0, .45); opacity: 0; transform: scale(.6); transform-origin: 100% 100%;
         transition: opacity .25s, transform .3s cubic-bezier(.2, 1.5, .4, 1); pointer-events: none; }
-  #bt .bubble::after { content: ""; position: absolute; right: calc(-2.2vmin * var(--sz)); bottom: calc(1.4vmin * var(--sz)); width: 0; height: 0;
+  #bt .bubble::after { content: ""; position: absolute; right: calc(-5vmin * var(--sz)); bottom: calc(1.4vmin * var(--sz)); width: 0; height: 0;
         border-top: calc(1.2vmin * var(--sz)) solid transparent; border-bottom: calc(1.2vmin * var(--sz)) solid transparent;
-        border-left: calc(2.6vmin * var(--sz)) solid #fff; }
+        border-left: calc(5.4vmin * var(--sz)) solid #fff; }
   #bt .bubble.show { opacity: 1; transform: scale(1); }
   #bt .bubble .t { display: block; }
   #bt.left .bubble .t { transform: scaleX(-1); text-align: left; }                   /* (the picture is mirrored here: put the words right way round) */
@@ -248,7 +248,7 @@ function btLoad() {
     btRig.reach = reach;
     btRig.bubble = el("div", "bubble");
     btRig.bubble.append(el("span", "t"));
-    btRig.bubble.style.right = (100 - 100 * (m.face.x0 - 6) / m.w) + "%";
+    btRig.bubble.style.right = "calc(" + (100 - 100 * (m.face.x0 - 6) / m.w) + "% + 7vmin * var(--sz))";   // clear of his face; the tail reaches back toward his mouth
     btRig.bubble.style.bottom = (100 - 100 * (m.cut + 16) / m.h) + "%";
     box.append(btRig.bubble);
     btRig.lid.style.transformOrigin = (100 * m.hinge.x / m.lid.w) + "% " + (100 * m.hinge.y / m.lid.h) + "%";
