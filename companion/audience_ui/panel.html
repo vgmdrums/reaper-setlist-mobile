@@ -183,8 +183,10 @@
     <label class="pick">Voice <select id="talkVoice"></select></label>
     <label class="check"><input type="checkbox" id="talkChar"><b>BT Jones pops out on the screen and talks along</b></label>
     <label class="pick">Corner <select id="talkCorner"><option value="right">Bottom right</option><option value="left">Bottom left</option></select></label>
+    <label class="pick">Size <input type="range" id="talkSize" min="0.5" max="2.5" step="0.1" style="width:160px"> <span id="talkSizeVal"></span></label>
+    <label class="pick">Time before talking <input type="number" id="talkLead" step="0.5" min="0" max="10" style="width:70px"> s</label>
     <label class="pick">Mouth timing <input type="number" id="talkLag" step="0.05" min="-0.5" max="1.5" style="width:70px"> s <button id="talkBt">Show BT Jones</button></label>
-    <p class="hint">Mouth timing: if his mouth moves before you hear the voice, raise it a little (0.2 is a good start). "Show BT Jones" tries him on the screen for 5 seconds, without any sound.</p>
+    <p class="hint">Time before talking: how long BT is on screen before the voice starts. Mouth timing: if his mouth moves before you hear the voice, raise it a little (0.2 is a good start). "Show BT Jones" tries him on the screen for 5 seconds, without any sound.</p>
     <p class="hint">The track must exist in the open REAPER project (it plays through that track's fader, FX and routing; needs the SWS extension). <span id="talkCount"></span></p>
   </section>
 
@@ -205,7 +207,8 @@
     <a id="addBot" class="hide" target="_blank" rel="noopener">Add the bot to your server ↗</a>
     <div class="row"><select id="channel"><option value="">Channel…</option></select><button id="findBtn">Refresh list</button></div>
     <button id="useBtn">Use this channel and make its invite link</button>
-    <p class="hint">Invite link (the QR code points here):</p>
+    <label class="pick">The QR code opens <select id="qrMode"><option value="channel">The chat channel itself (people already in the server)</option><option value="invite">The invite link (lets new people join the server)</option></select></label>
+    <p class="hint">Invite link:</p>
     <div class="row"><input type="text" id="joinUrl" placeholder="https://discord.gg/…" spellcheck="false"><button id="linkBtn">Save link</button></div>
   </section>
 </main>
@@ -335,6 +338,7 @@ function render(s) {
   if (s.local) {
     $("overlayUrl").value = s.overlay_url;
     $("token").placeholder = s.has_token ? "Token saved (paste a new one to replace it)" : "Bot token";
+    if (document.activeElement !== $("qrMode")) $("qrMode").value = s.qr_mode || "channel";
     if (document.activeElement !== $("joinUrl") && !$("joinUrl").dataset.dirty) $("joinUrl").value = s.join_url;
     if (s.has_token && !listed) findChannels(s);
   }
@@ -354,6 +358,9 @@ function renderTalk(s) {
   $("talkError").textContent = t.error ? "The last message wasn't played: " + t.error : "";
   $("talkError").classList.toggle("hide", !t.error);
   $("talkChar").checked = t.character !== false;
+  if (document.activeElement !== $("talkLead")) $("talkLead").value = t.lead == null ? 1 : t.lead;
+  if (document.activeElement !== $("talkSize")) $("talkSize").value = t.size || 1;
+  $("talkSizeVal").textContent = Math.round(100 * (t.size || 1)) + "%";
   if (document.activeElement !== $("talkCorner")) $("talkCorner").value = t.corner || "right";
   if (document.activeElement !== $("talkLag")) $("talkLag").value = t.lag || 0;
   $("talkCount").textContent = t.spoken ? t.spoken + " spoken so far." : "";
@@ -454,6 +461,9 @@ $("talkChannel").onchange = () => {
 $("talkTrack").onchange = () => send("/talk", { track: $("talkTrack").value.trim() || "Announcer" }, "Saved");
 $("talkChar").onchange = () => send("/talk", { character: $("talkChar").checked }, "Saved");
 $("talkCorner").onchange = () => { $("talkCorner").blur(); send("/talk", { corner: $("talkCorner").value }, "Saved"); };
+$("talkSize").onchange = () => send("/talk", { size: parseFloat($("talkSize").value) || 1 }, "Saved");
+$("talkSize").oninput = () => { $("talkSizeVal").textContent = Math.round(100 * $("talkSize").value) + "%"; };
+$("talkLead").onchange = () => send("/talk", { lead: Math.max(0, Math.min(10, parseFloat($("talkLead").value) || 0)) }, "Saved");
 $("talkLag").onchange = () => send("/talk", { lag: parseFloat($("talkLag").value) || 0 }, "Saved");
 $("talkBt").onclick = () => send("/talk/preview", {}, "BT Jones is on the screen");
 $("talkVoice").onchange = () => { $("talkVoice").blur(); send("/talk", { voice: $("talkVoice").value }, "Saved"); };
@@ -502,6 +512,7 @@ $("useBtn").onclick = async () => {
   } catch (e) { toast(e.message); }
   refresh();
 };
+$("qrMode").onchange = () => { $("qrMode").blur(); send("/setup/link", { qr_mode: $("qrMode").value }, "Saved"); };
 $("joinUrl").oninput = () => { $("joinUrl").dataset.dirty = "1"; };
 $("linkBtn").onclick = () => { delete $("joinUrl").dataset.dirty; send("/setup/link", { join_url: $("joinUrl").value }, "Saved"); };
 

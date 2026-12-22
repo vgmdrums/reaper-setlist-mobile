@@ -10,7 +10,7 @@ import announcer
 
 DEFAULTS = {"enabled": False, "guild_id": "", "channel_id": "", "channel_name": "", "private": None,
             "track": "Announcer", "voice": "Microsoft David", "rate": 1.0, "volume": 1.0,
-            "character": True, "corner": "right", "lag": 0.0}
+            "character": True, "corner": "right", "lag": 0.0, "size": 1.0, "lead": 1.0}
 MAX_CHARS = 400
 MAX_QUEUE = 8
 ENV_FPS = 30
@@ -66,6 +66,8 @@ def normalize(raw) -> dict:
     if cfg["corner"] not in CORNERS:
         cfg["corner"] = "right"
     cfg["lag"] = max(-0.5, min(1.5, cfg["lag"]))
+    cfg["size"] = max(0.5, min(2.5, cfg["size"]))
+    cfg["lead"] = max(0.0, min(10.0, cfg["lead"]))
     cfg["rate"] = max(0.5, min(2.0, cfg["rate"]))
     cfg["volume"] = max(0.0, min(1.0, cfg["volume"]))
     cfg["track"] = (cfg["track"] or announcer.TRACK_NAME).strip()[:80]
@@ -122,7 +124,7 @@ class Talk:
 
     def _show(self, act: str, **extra):
         if self.cfg().get("character"):
-            self.hub.emit({"type": "bt", "act": act, "corner": self.cfg()["corner"], **extra})
+            self.hub.emit({"type": "bt", "act": act, "corner": self.cfg()["corner"], "size": self.cfg()["size"], **extra})
 
     def _speak(self):
         while True:
@@ -136,12 +138,15 @@ class Talk:
             path = None
             try:
                 self._show("in")                           # BT Jones pops out while the voice is made
+                popped = time.time()
                 path = announcer.render_voice(text, c["voice"], c["rate"])
                 if not path:
                     self.error = "Windows could not make the voice"
                     continue
                 secs = announcer.wav_seconds(path)
                 env = envelope(path)
+                if c["character"]:                         # he is on screen for the chosen time before the voice starts
+                    time.sleep(max(0.0, c["lead"] - (time.time() - popped)))
                 result = announcer.wait_status(announcer.send_track(path, c["track"], c["volume"]))
                 if result["ok"]:
                     self.error, self.spoken = "", self.spoken + 1

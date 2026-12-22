@@ -102,7 +102,7 @@
   body[data-qr="bl"] #chat { bottom: 32vmin; max-height: 56vmin; }
   body[data-qr="tr"] .shot { top: 32vmin; }
   /* BT Jones: pops out of a bottom corner while the private voice channel is being read out, jaw following the voice */
-  #bt { position: absolute; bottom: -20vmin; height: 74vmin; aspect-ratio: var(--ar, .6); z-index: 7; pointer-events: none;
+  #bt { --sz: 1; position: absolute; bottom: calc(-3vmin * var(--sz)); height: calc(58vmin * var(--sz)); aspect-ratio: var(--ar, .6); z-index: 7; pointer-events: none;
         filter: drop-shadow(0 1.2vmin 2.4vmin rgba(0, 0, 0, .55)); transform-origin: 50% 100%;
         transition: transform .55s cubic-bezier(.2, 1.35, .35, 1); }
   #bt.right { right: 1vmin; transform: translate(70%, 95%) rotate(18deg) scaleX(1); }
@@ -111,7 +111,7 @@
   #bt.left.up { transform: translate(0, 0) rotate(0deg) scaleX(-1); }
   #bt .p { position: absolute; display: block; }
   #bt .p img { display: block; width: 100%; height: 100%; }
-  #bt .mouth { background: radial-gradient(ellipse at 50% 20%, #7a1f2c 0%, #3b0a12 55%, #1a0408 100%); border-radius: 0 0 50% 50% / 0 0 100% 100%; }
+  #bt .slab { background: linear-gradient(180deg, #14030a 0%, #4a0d18 100%); }
   .hide { display: none !important; }
 </style>
 </head>
@@ -228,22 +228,26 @@ function btLoad() {
       if (src) { const i = new Image(); i.src = "/overlay/bt/" + src; i.draggable = false; d.append(i); }
       box.append(d); return d;
     };
-    const fillAt = { x: m.fill.x, y: m.head.y + m.head.h - 3, w: m.fill.w, h: 0 };    // starts under the head so the tilt never shows a seam
-    const mouthAt = { x: m.mouth.cx - m.mouth.w / 2, y: m.head.y + m.head.h - 1, w: m.mouth.w, h: 0 };
-    btRig = { body: part("body", m.body, "body.png"), fill: part("fill", fillAt, "fill.png"), mouth: part("mouth", mouthAt),
-              jaw: part("jaw", m.jaw, "jaw.png"), head: part("head", m.head, "head.png") };
-    btRig.fill.firstChild && (btRig.fill.firstChild.style.objectFit = "fill");
+    // the dark inside of the head, where the lid lifts off: it covers the biggest gap there can be
+    const reach = (m.hinge.x - m.face.x0) * Math.sin(m.angle * Math.PI / 180) + 8;
+    btRig = { body: part("body", m.body, "body.png"),
+              slab: part("slab", { x: m.face.x0 - 4, y: m.cut - reach, w: m.hinge.x - m.face.x0 + 6, h: reach + 2 }),
+              lid: part("lid", m.lid, "lid.png") };
+    btRig.reach = reach;
+    btRig.lid.style.transformOrigin = (100 * m.hinge.x / m.lid.w) + "% " + (100 * m.hinge.y / m.lid.h) + "%";
   }).catch(() => { btReady = null; });
   return btReady;
 }
-function btJaw(open) {                                  // open 0..1
+function btJaw(open) {                                  // open 0..1: the top of his head lifts off, hinged at his left mouth corner
   if (!btRig) return;
-  const m = btMeta, d = open * m.drop;
-  btRig.jaw.style.top = (100 * (m.jaw.y + d) / m.h) + "%";
-  for (const k of ["fill", "mouth"]) btRig[k].style.height = (100 * (d + (k === "fill" ? 4 : 2)) / m.h) + "%";
-  btRig.mouth.style.opacity = open > .02 ? 1 : 0;
-  btRig.head.style.transform = "rotate(" + (-open * 1.2) + "deg)";
-  btRig.head.style.transformOrigin = "50% 100%";
+  const m = btMeta, deg = open * m.angle, rad = deg * Math.PI / 180;
+  btRig.lid.style.transform = "rotate(" + deg + "deg)";
+  // the gap is a flat-cut wedge: nothing at the hinge, widest at the far side; it is drawn dark, behind the lid
+  const sx = m.face.x0 - 4, w = m.hinge.x - sx + 2, H = btRig.reach + 2, d = m.hinge.x - m.face.x0;
+  const lx = m.hinge.x - d * Math.cos(rad), ly = d * Math.sin(rad);          // where the lid's far lower corner has gone (ly = height above the mouth line)
+  const pt = (x, up) => (100 * (x - sx) / w) + "% " + (100 * (btRig.reach - up) / H) + "%";
+  btRig.slab.style.clipPath = "polygon(" + [pt(m.face.x0, -1), pt(m.hinge.x + 2, -1), pt(m.hinge.x + 2, 1), pt(lx, ly + 1)].join(", ") + ")";
+  btRig.slab.style.opacity = open > .02 ? 1 : 0;
 }
 function btFrame(now) {
   btRaf = requestAnimationFrame(btFrame);
@@ -253,13 +257,14 @@ function btFrame(now) {
     if (i >= 0 && i < btSpeech.env.length) target = btSpeech.env[i] || 0;
     else if (i >= btSpeech.env.length) btSpeech = null;
   }
-  btOpen += (target - btOpen) * (target > btOpen ? .55 : .3);          // quick to open, a little slower to close
+  btOpen += (Math.min(1, target * 1.15) - btOpen) * (target > btOpen ? .6 : .3);          // quick to open, a little slower to close
   btJaw(btOpen);
 }
 async function btEvent(ev) {
   await btLoad();
   if (!btRig) return;
   const box = $("bt");
+  if (ev.size) box.style.setProperty("--sz", ev.size);
   if (ev.act === "in") {
     clearTimeout(btOut);
     if (!box.classList.contains("up")) {

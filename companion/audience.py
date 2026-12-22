@@ -199,6 +199,7 @@ class Audience:
                     "guild_name": stored.get("guild_name", ""), "channel_id": stored.get("channel_id", ""),
                     "channel_name": stored.get("channel_name", ""),
                     "join_url": "" if "kyleonkit.github.io" in join else join,     # (the old web page)
+                    "qr_mode": stored.get("qr_mode") if stored.get("qr_mode") in ("channel", "invite") else "channel",
                     "open_until": float(stored.get("open_until") or 0),
                     "words": list(stored.get("words") or []), "blocked": dict(stored.get("blocked") or {}),
                     "screen": screen, "video_behind": bool(stored.get("video_behind")),
@@ -217,6 +218,13 @@ class Audience:
 
     def configured(self) -> bool:
         return bool(self.cfg["token"] and self.cfg["channel_id"])
+
+    def qr_link(self) -> str:
+        """What the QR code opens: the channel itself (for people already in the server), or the invite (anyone can join)."""
+        c = self.cfg
+        if c["qr_mode"] == "channel" and c["guild_id"] and c["channel_id"]:
+            return f"https://discord.com/channels/{c['guild_id']}/{c['channel_id']}"
+        return c["join_url"]
 
     def is_open(self) -> bool:
         return self.cfg["open_until"] > time.time()
@@ -755,6 +763,8 @@ class TalkSetup(BaseModel):
     volume: Optional[float] = Field(None, ge=0.0, le=1.0)
     character: Optional[bool] = None                # BT Jones pops out on the screen while it is spoken
     corner: Optional[Literal["left", "right"]] = None
+    lead: Optional[float] = Field(None, ge=0.0, le=10.0)         # seconds BT Jones is on screen before the voice starts
+    size: Optional[float] = Field(None, ge=0.5, le=2.5)         # how big BT Jones is (1 = normal)
     lag: Optional[float] = Field(None, ge=-0.5, le=1.5)   # seconds: line the mouth up with what is heard
 
 
@@ -785,7 +795,8 @@ class ChannelSetup(BaseModel):
 
 
 class LinkSetup(BaseModel):
-    join_url: str
+    join_url: Optional[str] = None
+    qr_mode: Optional[Literal["channel", "invite"]] = None
 
 
 def _ui(name: str):
@@ -832,11 +843,11 @@ def register(app, valid_token):
             shown = screen["votes"] and not screen["hidden"]
             vote = hub.votes.on_screen() if shown else None
             return {"seq": hub.seq, "events": fresh, "screen": screen, "vote": vote,
-                    "join_url": hub.cfg["join_url"], "page": page_stamp}
+                    "join_url": hub.qr_link(), "page": page_stamp}
 
     @local.get("/overlay/bt/{name}")
     def overlay_bt(name: str):
-        if name not in ("body.png", "head.png", "jaw.png", "fill.png", "bt.json"):
+        if name not in ("body.png", "lid.png", "bt.json"):
             raise HTTPException(404)
         return _ui(os.path.join("bt", name))
 
@@ -850,10 +861,11 @@ def register(app, valid_token):
     @local.get("/overlay/qr.svg")
     def overlay_qr():
         import qrcode, qrcode.image.svg
-        if not hub.cfg["join_url"]:
+        link = hub.qr_link()
+        if not link:
             raise HTTPException(404)
         buf = io.BytesIO()
-        qrcode.make(hub.cfg["join_url"], image_factory=qrcode.image.svg.SvgPathImage, border=2).save(buf)
+        qrcode.make(link, image_factory=qrcode.image.svg.SvgPathImage, border=2).save(buf)
         return Response(buf.getvalue(), media_type="image/svg+xml")
 
     # the control page is just a page: everything it shows comes from the guarded calls below
@@ -872,7 +884,7 @@ def register(app, valid_token):
             items = waiting[:30] + [r for r in reversed(rows) if not r["pending"]][:40]
             out = {"configured": hub.configured(), "status": hub.status, "message": hub.message,
                    "server": {"open": hub.is_open(), "words": cfg["words"], "blocked": len(cfg["blocked"])},
-                   "screen": cfg["screen"], "join_url": cfg["join_url"], "items": items, "waiting": len(waiting),
+                   "screen": cfg["screen"], "join_url": cfg["join_url"], "qr_mode": cfg["qr_mode"], "qr_link": hub.qr_link(), "items": items, "waiting": len(waiting),
                    "vote": hub.votes.snapshot(), "vote_error": hub.votes.error,
                    "video_behind": cfg["video_behind"], "local": is_local(request), "regions": hub.regions(),
                    "wiping": hub.wiping, "channel_name": cfg["channel_name"],
@@ -933,7 +945,7 @@ def register(app, valid_token):
                 hidden = any(o.get("id") == req.guild_id and int(o.get("deny") or 0) & 1024
                              for o in chan.get("permission_overwrites") or [])
                 new.update(guild_id=req.guild_id, channel_id=req.channel_id, channel_name=chan.get("name", ""), private=hidden)
-        for k in ("enabled", "track", "voice", "rate", "volume", "character", "corner", "lag"):
+        for k in ("enabled", "track", "voice", "rate", "volume", "character", "corner", "lag", "size", "lead"):
             v = getattr(req, k)
             if v is not None:
                 new[k] = v
@@ -948,9 +960,11 @@ def register(app, valid_token):
         c = hub.cfg["talk"]
         env = [round(abs(math.sin(i * 0.55)) * (0.35 + 0.65 * abs(math.sin(i * 0.17))), 2) if (i % 24) < 19 else 0.0
                for i in range(30 * 5)]
-        hub.emit({"type": "bt", "act": "in", "corner": c["corner"]})
-        hub.emit({"type": "bt", "act": "speak", "corner": c["corner"], "env": env, "fps": 30, "lag": 0, "secs": 5, "text": "test"})
-        threading.Timer(6.5, lambda: hub.emit({"type": "bt", "act": "out", "corner": c["corner"]})).start()
+        hub.emit({"type": "bt", "act": "in", "corner": c["corner"], "size": c["size"]})
+        def talk_now():
+            hub.emit({"type": "bt", "act": "speak", "corner": c["corner"], "size": c["size"], "env": env, "fps": 30, "lag": 0, "secs": 5, "text": "test"})
+        threading.Timer(c["lead"], talk_now).start()
+        threading.Timer(c["lead"] + 6.5, lambda: hub.emit({"type": "bt", "act": "out", "corner": c["corner"], "size": c["size"]})).start()
         return {"status": "ok"}
 
     @control.get("/talk/voices", dependencies=[Depends(require_local)])
@@ -1150,11 +1164,14 @@ def register(app, valid_token):
 
     @control.post("/setup/link", dependencies=[Depends(require_local)])
     def setup_link(req: LinkSetup):
-        link = req.join_url.strip()
-        if link and not link.startswith("https://"):
-            link = "https://" + link.removeprefix("http://")
         with hub.lock:
-            hub.cfg["join_url"] = link
+            if req.join_url is not None:
+                link = req.join_url.strip()
+                if link and not link.startswith("https://"):
+                    link = "https://" + link.removeprefix("http://")
+                hub.cfg["join_url"] = link
+            if req.qr_mode:
+                hub.cfg["qr_mode"] = req.qr_mode
             hub.save()
         return {"status": "saved"}
 
