@@ -36,6 +36,11 @@ LOOPBACK = ("127.0.0.1", "::1", "localhost")
 FRESH_SECONDS = 45                  # older than this when first seen (e.g. the app just started): not for the screen
 OPEN_HOURS = 8
 MAX_MEDIA = 12 * 1024 * 1024
+# A live show can bring in any number of messages: only the latest are held (older ones are simply forgotten).
+KEEP_ITEMS = 100                      # chat messages and pictures, together
+KEEP_MEDIA = 150 * 1024 * 1024        # and all their pictures together: what a busy night could otherwise pile up in memory
+SHOW_ITEMS = 20                       # in the controls (and as many pictures waiting for an OK)
+SENT_LOG_MAX = 200_000                # bytes of sent.log before it starts over
 MEDIA_HOSTS = ("cdn.discordapp.com", ".discordapp.net", ".klipy.com", "media.tenor.com", ".giphy.com")
 GIF_SOURCES = ("klipy.com", "tenor.com", "giphy.com")      # what Discord's GIF button (and /giphy) posts
 APPROVE, REJECT = "\u2705", "\u274c"                          # a moderator's reaction on a waiting picture
@@ -248,9 +253,26 @@ class Audience:
     def add_item(self, key: str, item: dict):
         with self.lock:
             self.items[key] = item
-            while len(self.items) > 150:
-                old, _ = self.items.popitem(last=False)
-                self.media.pop(old, None)
+            self.trim()
+
+    def trim(self):
+        """Forgets the oldest once there is too much: pictures still waiting for an OK go last, the newest one never."""
+        def oldest(wanted):
+            older = [k for k in list(self.items)[:-1] if wanted(k)]
+            return next((k for k in older if not self.items[k].get("pending")), older[0] if older else None)
+
+        def forget(key):
+            self.items.pop(key, None)
+            return len(self.media.pop(key, (b"",))[0])
+
+        while len(self.items) > KEEP_ITEMS:
+            forget(oldest(lambda k: True))
+        size = sum(len(data) for data, _ in self.media.values())
+        while size > KEEP_MEDIA:
+            key = oldest(lambda k: k in self.media)
+            if key is None:
+                break
+            size -= forget(key)
 
     def drop(self, keys: List[str]):
         with self.lock:
@@ -298,7 +320,10 @@ class Audience:
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  reminder -> {where}: {' '.join(r['text'].split())[:80]}"
         self.rem_sent = "Last sent " + line
         try:
-            with open(os.path.join(os.path.dirname(pairing.CONFIG_FILE), "sent.log"), "a", encoding="utf-8") as f:
+            path = os.path.join(os.path.dirname(pairing.CONFIG_FILE), "sent.log")
+            if os.path.exists(path) and os.path.getsize(path) > SENT_LOG_MAX:
+                os.remove(path)
+            with open(path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except OSError:
             pass
@@ -901,7 +926,7 @@ def register(app, valid_token):
                      "video": it.get("video", False), "pending": it.get("pending", False),
                      "age": int(time.time() - it["at"])} for key, it in hub.items.items()]
             waiting = [r for r in rows if r["pending"]]                   # oldest first: it's a queue
-            items = waiting[:30] + [r for r in reversed(rows) if not r["pending"]][:40]
+            items = waiting[:SHOW_ITEMS] + [r for r in reversed(rows) if not r["pending"]][:SHOW_ITEMS]
             out = {"configured": hub.configured(), "status": hub.status, "message": hub.message,
                    "server": {"open": hub.is_open(), "words": cfg["words"], "blocked": len(cfg["blocked"])},
                    "screen": cfg["screen"], "join_url": cfg["join_url"], "qr_mode": cfg["qr_mode"], "qr_link": hub.qr_link(), "items": items, "waiting": len(waiting),

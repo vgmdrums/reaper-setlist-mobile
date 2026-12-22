@@ -160,7 +160,7 @@
 
   <section>
     <h2>LATEST IN THE CHANNEL</h2>
-    <p class="hint">Remove and Block only concern the screen. Deleting a message in Discord takes it off too.</p>
+    <p class="hint">Remove and Block only concern the screen. Deleting a message in Discord takes it off too. Only the latest 20 are listed.</p>
     <p class="hint" id="empty">Nothing yet.</p>
     <div id="items"></div>
     <div class="row">
@@ -265,12 +265,15 @@ function renderItems(items) {
   const key = items.map(i => i.id + i.text + i.pending).join();
   if (key === listKey) return;
   listKey = key;
+  // thumbnails of rows that have gone are let go, or every picture of the night stays in this page's memory
+  const listed = new Set(items.map(i => i.id));
+  for (const [id, url] of thumbs) if (!listed.has(id)) { thumbs.delete(id); url.then(u => URL.revokeObjectURL(u), () => {}); }
   $("empty").classList.toggle("hide", items.length > 0);
   $("items").replaceChildren(...items.map(it => {
     const row = document.createElement("div"); row.className = it.pending ? "item pending" : "item";
     if (it.kind === "photo") {
       const img = document.createElement(it.video ? "video" : "img");
-      if (it.video) { img.muted = img.autoplay = img.loop = img.playsInline = true; }
+      if (it.video) { img.muted = img.playsInline = true; img.preload = "auto"; }     // (a still: a list of playing clips is work for the PC)
       thumb(img, it.id); row.append(img);
     }
     const what = document.createElement("div"); what.className = "what";
