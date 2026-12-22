@@ -2345,3 +2345,37 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
   animation: mstage-flash .8s ease-in-out infinite;
 }
 @keyframes mstage-flash { 0%, 100% { opacity: .08; } 50% { opacity: 1; } }
+
+/* Stage view: the song choice as a big popup (under Settings and the audience controls, over everything on stage) */
+.choice-pop {
+  position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.82);
+  display: flex; align-items: center; justify-content: center; padding: 22px;
+}
+.choice-pop-box {
+  width: 100%; max-width: 1100px; height: 100%; display: flex; flex-direction: column; gap: 12px;
+  background: var(--bg2); border: 2px solid var(--yellow); border-radius: 18px; padding: 16px;
+  animation: choice-pop-in .18s ease-out;
+}
+@keyframes choice-pop-in { from { transform: scale(.94); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.choice-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.choice-pop-title { font-size: clamp(20px, 4.5vw, 34px); font-weight: 800; letter-spacing: 2px; color: var(--yellow); }
+.choice-pop-title span { color: var(--text); }
+.choice-pop-hide {
+  flex-shrink: 0; min-height: 48px; padding: 0 22px; font-size: 16px; font-weight: 700; cursor: pointer;
+  background: none; color: var(--text2); border: 1px solid var(--border); border-radius: 10px;
+}
+.choice-pop-vote { font-size: 18px; letter-spacing: 1px; color: var(--text2); }
+.choice-pop-vote b { color: var(--text); }
+.choice-pop-keys {
+  flex: 1; min-height: 0; overflow-y: auto; display: grid; gap: 14px;
+  grid-auto-rows: minmax(96px, 1fr);
+}
+.choice-pop-keys .mstage-pac-key { min-width: 0; min-height: 0; overflow: hidden; border-width: 3px; border-radius: 16px; background: rgba(74,158,255,.14); border-color: rgba(74,158,255,.55); }
+.choice-pop-keys .mstage-pac-key.empty { border-width: 2px; border-color: var(--border); background: none; }
+.choice-pop-keys .mstage-pac-num { font-size: clamp(16px, 3vw, 26px); color: var(--yellow); font-weight: 700; }
+.choice-pop-keys .mstage-pac-name { font-size: clamp(22px, 5.5vw, 52px); line-height: 1.1; }
+.choice-pop-keys .mstage-pac-songs { font-size: clamp(13px, 2.2vw, 20px); }
+.choice-reopen {
+  width: 100%; min-height: 72px; font-size: 24px; font-weight: 800; letter-spacing: 2px; cursor: pointer;
+  background: var(--yellow); color: #000; border: none; border-radius: 12px;
+}

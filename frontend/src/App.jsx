@@ -2095,6 +2095,11 @@ function MobileStageView({
     return f && f.keycommand && (f.children || []).length > 0 ? f : null;
   })();
   const padFolder = showPacPanel ? currentPlayingParent : nestedWait;
+  // The choice opens as a big popup. "Hide" puts it away (to reach the controls underneath) until the next choice.
+  const [padHidden, setPadHidden] = useState(null);
+  const padFolderId = padFolder?.id;
+  useEffect(() => { if (!padFolderId) setPadHidden(null); }, [padFolderId]);
+  const padPopup = !!padFolder && canControl && padHidden !== padFolderId;
   const padPick = li => (showPacPanel ? playItem(currentPlayingParent, currentIndex, li)
     : playItem(currentPlayingParent, currentIndex, currentChildIndex, true, true, currentSubIndex, li));
 
@@ -2451,25 +2456,52 @@ function MobileStageView({
 
       {padFolder && (() => {
         const leaves = padFolder.children || [];
-        const { slots } = padSlots(leaves.length, padLayout);
+        const { cols, rows, slots } = padSlots(leaves.length, padLayout);
+        const title = `⌨ SELECT SONG${nestedWait ? ` · ${getLiveItem(nestedWait).name}` : ""}`;
+        const key = (li, k) => {
+          if (li == null) return <div key={`empty${k}`} className="mstage-pac-key empty" aria-hidden="true" />;
+          const leaf = leaves[li];
+          const lr = getLiveItem(leaf);
+          return (
+            <button key={leaf.id} className="mstage-pac-key"
+              onClick={() => padPick(li)}>
+              <span className="mstage-pac-num">{li + 1}</span>
+              <span className="mstage-pac-name">{lr.name}</span>
+              {leaf.isContainer && <span className="mstage-pac-songs">{sequence(leaf).map(sg => getLiveItem(sg).name).join(" · ")}</span>}
+            </button>
+          );
+        };
+        if (padPopup) {
+          // a plain list with many choices goes two wide, so every button stays big without scrolling
+          const wide = cols === 1 && leaves.length > 6;
+          // rows with no song in them are left out, so the buttons that are there get the room
+          const filled = Array.from({ length: rows }, (_, r) => slots.slice(r * cols, (r + 1) * cols))
+            .filter(row => row.some(li => li != null));
+          return (
+            <div className="choice-pop" role="dialog" aria-label="Choose a song">
+              <div className="choice-pop-box">
+                <div className="choice-pop-head">
+                  <div className="choice-pop-title">CHOOSE A SONG{nestedWait ? <span> · {getLiveItem(nestedWait).name}</span> : null}</div>
+                  <button className="choice-pop-hide" onClick={() => setPadHidden(padFolderId)}>Hide</button>
+                </div>
+                {vote && <div className="choice-pop-vote">{vote.final ? "VOTE RESULT" : vote.ended ? "COUNTING" : "VOTE OPEN"}: <b>{vote.leading}</b></div>}
+                <div className="choice-pop-keys"
+                  style={{ gridTemplateColumns: `repeat(${wide ? 2 : cols}, minmax(0, 1fr))`,
+                           gridTemplateRows: wide || cols === 1 ? undefined : `repeat(${filled.length}, minmax(0, 1fr))` }}>
+                  {(wide ? leaves.map((_, i) => i) : filled.flat()).map(key)}
+                </div>
+              </div>
+            </div>
+          );
+        }
         return (
           <div className="mstage-pac">
-            <div className="mstage-pac-hdr">⌨ SELECT SONG{nestedWait ? ` · ${getLiveItem(nestedWait).name}` : ""}</div>
-            <div className={`mstage-pac-keys${padLayout.square ? " sq" : ""}`} style={padStyle(padLayout)}>
-              {slots.map((li, k) => {
-                if (li == null) return <div key={`empty${k}`} className="mstage-pac-key empty" aria-hidden="true" />;
-                const leaf = leaves[li];
-                const lr = getLiveItem(leaf);
-                return (
-                  <button key={leaf.id} className="mstage-pac-key"
-                    onClick={() => padPick(li)}>
-                    <span className="mstage-pac-num">{li + 1}</span>
-                    <span className="mstage-pac-name">{lr.name}</span>
-                    {leaf.isContainer && <span className="mstage-pac-songs">{sequence(leaf).map(sg => getLiveItem(sg).name).join(" · ")}</span>}
-                  </button>
-                );
-              })}
-            </div>
+            {canControl
+              ? <button className="choice-reopen" onClick={() => setPadHidden(null)}>⌨ CHOOSE A SONG</button>
+              : <>
+                  <div className="mstage-pac-hdr">{title}</div>
+                  <div className={`mstage-pac-keys${padLayout.square ? " sq" : ""}`} style={padStyle(padLayout)}>{slots.map(key)}</div>
+                </>}
           </div>
         );
       })()}
