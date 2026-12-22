@@ -2304,9 +2304,7 @@ function MobileStageView({
     }
   }
 
-  const selIsFolder = focusedIndex >= 0 ? focusedIndex === currentIndex
-    : !focusedSCItemId && locateChoice(setlistItems, focusedNestedItemId)?.folder.id === currentPlayingItemId;
-  if (currentTie && currentIndex >= 0 && selIsFolder) {
+  if (currentTie && currentIndex >= 0 && focusedIndex < 0 && !focusedNestedItemId && !focusedSCItemId) {
     selName = currentTie.name; selContainer = "TIE BREAKER"; selPlaying = isPlaying;
   }
 
@@ -2383,7 +2381,7 @@ function MobileStageView({
       ? () => { setFocusedNestedItemId(item.id); setFocusedIndex(-1); setFocusedSCItemId(null); }
       : () => tapLeaf(pbIdx, item, sub ? kcNum : -1, isFocused, () => {
           if (sub) { setFocusedNestedItemId(item.id); setFocusedIndex(-1); }
-          else { setFocusedIndex(pbIdx); }
+          else { setFocusedIndex(pbIdx); setFocusedNestedItemId(null); }
           setFocusedSCItemId(null);
         }, folder);
     const choiceNum = sub && kcNum != null ? kcNum + 1 : (inChoice && inChoice.subChild >= 0 ? inChoice.subChild + 1 : null);
@@ -2967,7 +2965,11 @@ export default function App() {
           setCurrentSubChild(m.sub_choice ?? -1);
           setFocusedSCItemId(null);
           const childIdx = m.child_index ?? -1;
-          if (childIdx >= 0) {
+          if (m.tie != null) {
+            // The tie breaker: no row is selected, so whatever gets tapped is a real pick (and Play plays it)
+            setFocusedIndex(-1);
+            setFocusedNestedItemId(null);
+          } else if (childIdx >= 0) {
             // Playing a PAC child — move focus to the leaf, not the folder
             const parentItem = playbackItemsRef.current[idx];
             const leaf = (parentItem?.children || [])[childIdx];
@@ -3414,7 +3416,7 @@ export default function App() {
     setCurrentChildIndex(childIndex);
     setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
     setCurrentSubChild(-1);
-    setFocusedIndex(index); setFocusedNestedItemId(null); setFocusedSCItemId(null);
+    setFocusedIndex(-1); setFocusedNestedItemId(null); setFocusedSCItemId(null);      // (see the playback_state handler)
     setIsPlaying(true);
     setPosition(song.start);
     try {
@@ -3534,6 +3536,7 @@ export default function App() {
   // folder's place in the list, so it counts when it's the choice that is playing.
   function selectionIsPlaying() {
     if (!isPlaying || focusedSCItemId) return false;
+    if (currentTie) return focusedIndex < 0 && !focusedNestedItemId;      // (anything tapped is something else)
     if (focusedIndex >= 0) return focusedIndex === currentIndex;
     const at = currentChildIndex >= 0 ? locateChoice(setlistItems, focusedNestedItemId) : null;
     return !!at && playbackItems[currentIndex]?.id === at.folder.id && at.choiceIdx === currentChildIndex
@@ -3544,7 +3547,7 @@ export default function App() {
     const selIsPlaying = selectionIsPlaying();
     if (selIsPlaying) { pausePlayback(); return; }
     // paused in the tie breaker: play carries on with the tie breaker song it was on
-    if (currentTie && currentIndex >= 0 && focusedIndex === currentIndex && playbackItems[currentIndex]) {
+    if (currentTie && currentIndex >= 0 && focusedIndex < 0 && !focusedNestedItemId && !focusedSCItemId && playbackItems[currentIndex]) {
       playTieBreak(playbackItems[currentIndex], currentIndex, currentChildIndex, currentSubIndex, currentTie.i); return;
     }
     if (focusedSCItemId) {
@@ -3625,9 +3628,9 @@ export default function App() {
           // Drive setlist focus — includes soundcheck items for navigation
           const items = playbackItemsRef.current;
           const slItems = setlistItemsRef.current;
-          const fi = focusedIndexRef.current;
           const scId = focusedSCItemIdRef.current;
           const nid = focusedNestedItemIdRef.current;
+          const fi = focusedIndexRef.current < 0 && !scId && !nid ? currentIndexRef.current : focusedIndexRef.current;
 
           function applyFocusEntry(entry) {
             if (!entry) return;
@@ -3701,9 +3704,9 @@ export default function App() {
           const dir = e.key === "ArrowRight" ? 1 : -1;
           const items = playbackItemsRef.current;
           const slItems = setlistItemsRef.current;
-          const fi = focusedIndexRef.current;
           const scId = focusedSCItemIdRef.current;
           const nid = focusedNestedItemIdRef.current;
+          const fi = focusedIndexRef.current < 0 && !scId && !nid ? currentIndexRef.current : focusedIndexRef.current;
           const curId = (fi >= 0 ? items[fi]?.id : null) || scId || nid;
 
           function applyFocus(entry) {
