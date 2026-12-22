@@ -93,7 +93,7 @@ const _rawFetch = window.fetch.bind(window);
 // need one: while disconnected they're dropped on the spot — not held up in the network to fire all at once when the
 // connection comes back — and each one is stamped so the companion can refuse it if it nevertheless arrives late.
 const LIVE = { sid: null, at: 0 };
-const TRANSPORT_PATH = /^\/(play|pause|stop|seek|play-selected|loop-seek|midi\/send-cc|midi-reset)(\?|$)/;
+const TRANSPORT_PATH = /^\/(play|pause|stop|seek|play-selected|loop-seek|tiebreak|tiebreak\/step|midi\/send-cc|midi-reset)(\?|$)/;
 window.fetch = (input, init = {}) => {
   const headers = { ...(init.headers || {}), "X-Device-Id": DEVICE_ID };
   if (PAIR_TOKEN) headers["Authorization"] = `Bearer ${PAIR_TOKEN}`;
@@ -471,7 +471,7 @@ function TieBreakerPanel({ items, regions, project, dragging, onChange }) {
       {open && (!project
         ? <p className="tie-hint">Open the project in REAPER to build its tie breaker.</p>
         : <div className="tie-body">
-            <p className="tie-hint">Built once for this REAPER project. It is the last choice of every song choice: these play in order, then the choice comes back.</p>
+            <p className="tie-hint">Built once for this REAPER project. It is the last choice of every song choice: these play in order, then the choice comes back. A section switched to ∞ repeats until you press Next. While it plays, Next / Prev and the arrow keys move between these sections.</p>
             {items.map((it, i) => {
               const r = findRegion(it, regions);
               return (
@@ -479,6 +479,9 @@ function TieBreakerPanel({ items, regions, project, dragging, onChange }) {
                   <span className="tie-num">{i + 1}</span>
                   <span className="sl-color" style={{ background: r?.color || it.color }} />
                   <span className={"tie-name" + (r ? "" : " missing")}>{r ? r.name : `${it.name} (not in REAPER)`}</span>
+                  <button className={"sl-flag-btn tie-loop" + (it.infiniteLoop ? " active" : "")} aria-pressed={!!it.infiniteLoop}
+                    onClick={() => onChange(items.map((x, k) => k === i ? { ...x, infiniteLoop: !x.infiniteLoop } : x))}
+                    title="Infinite loop: repeats until you press Next">∞</button>
                   <button className="sl-btn" disabled={i === 0} onClick={() => move(i, -1)} title="Move up">▲</button>
                   <button className="sl-btn" disabled={i === items.length - 1} onClick={() => move(i, 1)} title="Move down">▼</button>
                   <button className="sl-btn remove" onClick={() => onChange(items.filter((_, k) => k !== i))} title="Remove">✕</button>
@@ -2108,7 +2111,7 @@ function MobileStageView({
   stageCollapsed, toggleStageCollapsed, getLiveItem, onCollapseAll, onExpandAll,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
   playItem, clickTrackIdx, trackPeaks, canControl,
-  tieNames, currentTie, onTieBreak,
+  tieNames, tieLoops, currentTie, onTieBreak,
   onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, beat, companionVersion, onSheetViewerChange, settings, vote,
 }) {
   const [viewing, setViewing] = useState(null);   // { song, file } while the chart viewer is open
@@ -2337,7 +2340,7 @@ function MobileStageView({
   // The "Up Next" box: the song after the one in the Now Playing box.
   const upNext = (() => {
     if (!selName) return null;
-    if (selContainer === "TIE BREAKER") return { name: "Back to the song choice", hasSheet: false };
+    if (selContainer === "TIE BREAKER") return { name: tieNames[currentTie.i + 1] || "Back to the song choice", hasSheet: false };
     let nxt = null;
     const at = focusedIndex < 0 && !focusedSCItemId ? locateChoice(setlistItems, focusedNestedItemId) : null;
     if (focusedIndex >= 0) nxt = playbackItems[focusedIndex + 1];
@@ -2520,6 +2523,16 @@ function MobileStageView({
       )}
       </div>
 
+      {/* a looping tie breaker section waits for Next */}
+      {!padFolder && currentTie && isPlaying && canControl && tieLoops[currentTie.i] && (
+        <div className="mstage-pac">
+          <button className="choice-reopen tie-next" onClick={onNext}>
+            <span>NEXT ▶</span>
+            <span className="tie-next-sub">∞ {currentTie.name} is looping · then {tieNames[currentTie.i + 1] || "the song choice"}</span>
+          </button>
+        </div>
+      )}
+
       {/* a choice is waiting for a pick: the edges of the screen flash until it is made */}
       {padFolder && canControl && <div className="mstage-flash" aria-hidden="true" />}
 
@@ -2534,7 +2547,7 @@ function MobileStageView({
             <button key="tiebreak" className="mstage-pac-key tie" onClick={() => padPick(li)}>
               <span className="mstage-pac-num">{li + 1}</span>
               <span className="mstage-pac-name">⚖ TIE BREAKER</span>
-              <span className="mstage-pac-songs">{tieNames.join(" · ")}</span>
+              <span className="mstage-pac-songs">{tieNames.map((n, k) => tieLoops[k] ? `${n} ∞` : n).join(" · ")}</span>
             </button>
           );
           const leaf = leaves[li];
@@ -3379,8 +3392,20 @@ export default function App() {
 
   // TIE BREAKER chosen from a song choice (childIndex -1: the folder's own choice; else the sub-choice waiting inside
   // that choice). The PC plays the project's tie breaker and then returns to that same choice.
-  const tieSongs = React.useMemo(() => tie.items.map(it => findRegion(it, regions)).filter(Boolean), [tie, regions]);
+  const tieParts = React.useMemo(() => tie.items.map(it => ({ it, r: findRegion(it, regions) })).filter(p => p.r), [tie, regions]);
+  const tieSongs = tieParts.map(p => p.r);
   const tieNames = tieSongs.map(r => r.name);
+  const tieLoops = tieParts.map(p => !!p.it.infiniteLoop);
+  // Next / Prev while the tie breaker plays: its next or previous section; on from the last is back to the choice (the
+  // PC works it out).
+  async function playTieStep(by) {
+    if (!canControl) return;
+    try {
+      await fetch(`${API}/tiebreak/step`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by }),
+      });
+    } catch (e) { console.error(e); }
+  }
   async function playTieBreak(item, index, childIndex = -1, subIndex = 0, at = 0) {
     const song = tieSongs[at];
     if (!canControl || !song) return;
@@ -3465,7 +3490,7 @@ export default function App() {
   // and play it. Stopped or paused: only move the selection — nothing starts.
   function stepSong(dir) {
     const items = playbackItemsRef.current;
-    if (isPlayingRef.current) { if (dir > 0) playNext(true); else playPrev(); return; }
+    if (isPlayingRef.current) { if (currentTie) playTieStep(dir); else if (dir > 0) playNext(true); else playPrev(); return; }
     const base = focusedIndexRef.current >= 0 ? focusedIndexRef.current : currentIndexRef.current;
     const target = base < 0 ? (dir > 0 ? 0 : -1) : base + dir;
     if (target < 0 || target >= items.length) return;
@@ -3479,6 +3504,29 @@ export default function App() {
     const p = currentIndexRef.current - 1;
     if (p >= 0) playItem(items[p], p);
   }
+
+  // While the tie breaker plays, the arrow keys (or whatever is bound to Next / Previous) step through ITS sections and
+  // nothing else gets them — otherwise they'd move the selection, or jump to another setlist song. (Capture phase: this
+  // runs before the other key handlers. No dependency list: always the current song.)
+  useEffect(() => {
+    if (!currentTie || !isPlaying || !canControl || ds.listeningFor) return undefined;
+    function onTieKey(e) {
+      const ae = document.activeElement;
+      const typing = ae?.tagName === "TEXTAREA"
+        || (ae?.tagName === "INPUT" && !["checkbox", "radio", "range", "button", "submit"].includes(ae.type));
+      if (typing || showFileMenu || showProject || showConsole || showDrawer) return;
+      const k = normalizeKey(e);
+      const bound = Object.keys(ds.hotkeys).find(x => ds.hotkeys[x] === k);
+      const arrow = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      const by = bound === "next" ? 1 : bound === "prev" ? -1 : bound ? 0 : arrow || 0;
+      if (!by) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) playTieStep(by);      // (a held key or pedal is one step)
+    }
+    window.addEventListener("keydown", onTieKey, true);
+    return () => window.removeEventListener("keydown", onTieKey, true);
+  });
 
   // Same play/pause decision the transport bar's PLAY button makes — pulled
   // out so the Stage-view hotkey can trigger the identical behavior.
@@ -4763,7 +4811,7 @@ export default function App() {
           setFocusedIndex={setFocusedIndex} setFocusedSCItemId={setFocusedSCItemId} setFocusedNestedItemId={setFocusedNestedItemId}
           playItem={playItem} clickTrackIdx={clickTrackIdx} trackPeaks={trackPeaks}
           canControl={canControl}
-          tieNames={tieNames} currentTie={currentTie} onTieBreak={playTieBreak}
+          tieNames={tieNames} tieLoops={tieLoops} currentTie={currentTie} onTieBreak={playTieBreak}
           onPlayPause={handleTransportPlayPause} onStop={stopPlayback} onNext={() => stepSong(1)} onPrev={() => stepSong(-1)}
           reaperConnected={reaperConnected} wsConnected={wsConnected} sheets={sheets}
           sheetPreload={sheetPreload}
@@ -4825,7 +4873,7 @@ export default function App() {
             {isAdmin && canControl && activeSetlist
               ? <button className="t-btn t-search" onClick={() => setShowSongSearch(true)} title="Find a song"><IconSearch /></button>
               : <span className="t-ph" aria-hidden="true" />}
-            <button className="t-btn" onClick={() => stepSong(-1)} disabled={!canControl || navIndex <= 0} title="Prev"><IconPrev /></button>
+            <button className="t-btn" onClick={() => stepSong(-1)} disabled={!canControl || (!(currentTie && isPlaying) && navIndex <= 0)} title="Prev"><IconPrev /></button>
           </div>
           <div className="t-center t-mid">
             {(() => {
@@ -4841,7 +4889,7 @@ export default function App() {
             })()}
           </div>
           <div className="t-center t-grp-r">
-            <button className="t-btn" onClick={() => stepSong(1)} disabled={!canControl || navIndex >= playbackItems.length-1} title="Next"><IconNext /></button>
+            <button className="t-btn" onClick={() => stepSong(1)} disabled={!canControl || (!(currentTie && isPlaying) && navIndex >= playbackItems.length-1)} title="Next"><IconNext /></button>
           </div>
         </div>
 

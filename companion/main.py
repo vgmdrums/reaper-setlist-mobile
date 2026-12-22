@@ -32,7 +32,7 @@ import sequencer
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.11.0"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -586,6 +586,21 @@ async def tiebreak(req: TieBreakRequest):
         child_index=req.child_index, sub_index=req.sub_index, sub_choice=-1, setlist_id=req.setlist_id,
         quantize=True, v=2, tie=action["tie"]))
 
+class TieStepRequest(BaseModel):
+    by: int = 1                          # 1: on, -1: back
+
+@api.post("/tiebreak/step", dependencies=[Depends(require_transport_control)])
+async def tiebreak_step(req: TieStepRequest):
+    """Next / Prev / the arrow keys while the tie breaker plays: move within it (on from the last: the choice)."""
+    if not seq.now or seq.now.get("tie") is None:
+        raise HTTPException(409, "The tie breaker isn't playing")
+    state = read_bridge_state() if bridge_connected() else {}
+    action = seq.tie_step(state.get("regions") or [], req.by)
+    if not action:
+        return {"status": "ignored"}     # back from the first song: stay on it
+    await _sequence_step(action, quantize=True)      # (on the beat, like any change somebody asks for)
+    return {"status": "ok"}
+
 seq = sequencer.Sequencer(_saved_setlists,
                           lambda: os.path.join(os.path.dirname(pairing.CONFIG_FILE), "now_playing.json"),
                           _tie_entries)
@@ -601,7 +616,7 @@ async def _stop_set(ended: bool):
     _last_playback = msg
     await manager.broadcast(msg)
 
-async def _sequence_step(action: dict):
+async def _sequence_step(action: dict, quantize: bool = False):
     if action["do"] == "loop":
         send_command(loop_pos=action["pos"])
         await manager.broadcast({"position": action["pos"], "is_playing": True})
@@ -629,7 +644,7 @@ async def _sequence_step(action: dict):
     await start_song(PlayRequest(
         region_id=song["region_id"], start=song["start"], end=song["end"], name=song["name"],
         item_id=action["item_id"], child_index=action["child"], sub_index=action["sub"],
-        sub_choice=action["sub_choice"], setlist_id=action.get("setlist_id"), quantize=False, v=2,
+        sub_choice=action["sub_choice"], setlist_id=action.get("setlist_id"), quantize=quantize, v=2,
         tie=action.get("tie"), after_tie=bool(action.get("after_tie"))))
 
 async def sequence_loop():

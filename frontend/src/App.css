@@ -2399,6 +2399,9 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .tie-name.missing { color: #ff9d9d; }
 .tie-row .sl-btn:disabled { opacity: .25; }
 .tie-add { margin-top: 4px; }
+.tie-row .tie-loop { font-size: 18px; min-width: 34px; min-height: 30px; }
+.choice-reopen.tie-next { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 96px; font-size: 34px; padding: 10px; }
+.tie-next-sub { font-size: 14px; font-weight: 600; letter-spacing: 0; }
 .mstage-pac-keys .mstage-pac-key.tie, .choice-pop-keys .mstage-pac-key.tie { background: rgba(240,192,64,.16); border-color: var(--yellow); }
 .mstage-pac-key.tie .mstage-pac-name { color: var(--yellow); }
 .mstage-row.tie .mstage-name { color: var(--yellow); }
