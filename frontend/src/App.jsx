@@ -2446,6 +2446,9 @@ function MobileStageView({
       )}
       </div>
 
+      {/* a choice is waiting for a pick: the edges of the screen flash until it is made */}
+      {padFolder && canControl && <div className="mstage-flash" aria-hidden="true" />}
+
       {padFolder && (() => {
         const leaves = padFolder.children || [];
         const { slots } = padSlots(leaves.length, padLayout);

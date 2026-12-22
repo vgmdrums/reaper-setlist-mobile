@@ -83,6 +83,8 @@ class Talk:
         self.cv = threading.Condition()
         self.error = ""
         self.spoken = 0
+        self.timing = ""                    # how long the last line took, step by step (shown in the controls)
+        self.on_screen = False              # BT Jones is up
 
     def cfg(self) -> dict:
         return self.hub.cfg["talk"]
@@ -93,12 +95,13 @@ class Talk:
 
     def _poll(self):
         while True:
-            time.sleep(1.5)
+            time.sleep(1.2)
             try:
                 c, token = self.cfg(), self.hub.cfg["token"]
                 if not (c["enabled"] and c["channel_id"] and token):
                     self.last = None        # switched off: start afresh (nothing old is read) when it comes back on
                     continue
+                announcer.warm_voice(c["voice"], c["rate"])
                 if c["channel_id"] != self.chan:
                     self.chan, self.last = c["channel_id"], None
                 path = f"/channels/{c['channel_id']}/messages?limit=20" + (f"&after={self.last}" if self.last else "")
@@ -115,7 +118,7 @@ class Talk:
                     if text:
                         with self.cv:
                             if len(self.queue) < MAX_QUEUE:
-                                self.queue.append(text)
+                                self.queue.append((text, time.time()))
                             self.cv.notify()
                 self.error = ""
             except Exception as e:
@@ -131,23 +134,35 @@ class Talk:
             with self.cv:
                 while not self.queue:
                     self.cv.wait()
-                text = self.queue.pop(0)
+                text, heard = self.queue.pop(0)
             c = self.cfg()
             if not c["enabled"]:
                 continue
             path = None
             try:
-                self._show("in")                           # BT Jones pops out while the voice is made
-                popped = time.time()
+                waited = time.time() - heard              # (behind the line before it, if any)
+                t0 = time.time()
                 path = announcer.render_voice(text, c["voice"], c["rate"])
                 if not path:
                     self.error = "Windows could not make the voice"
                     continue
                 secs = announcer.wav_seconds(path)
                 env = envelope(path)
-                if c["character"]:                         # he is on screen for the chosen time before the voice starts
-                    time.sleep(max(0.0, c["lead"] - (time.time() - popped)))
+                made = time.time() - t0
+                pause = 0.0
+                # He pops out once the voice is READY, so he stands there for exactly the chosen time before talking
+                # (none when he is already up from the line before).
+                if c["character"] and not self.on_screen:
+                    self._show("in")
+                    self.on_screen = True
+                    pause = c["lead"]
+                    time.sleep(pause)
+                t1 = time.time()
                 result = announcer.wait_status(announcer.send_track(path, c["track"], c["volume"]))
+                reaper = time.time() - t1
+                self.timing = (f"voice made in {made:.1f} s, waited {pause:.1f} s on screen, "
+                               f"REAPER started it in {reaper:.1f} s" + (f" (queued {waited:.1f} s)" if waited > 1.5 else ""))
+                print(f"[talk] {self.timing}")
                 if result["ok"]:
                     self.error, self.spoken = "", self.spoken + 1
                     self._show("speak", env=env, fps=ENV_FPS, lag=c["lag"], secs=round(secs, 2), text=text)
@@ -166,3 +181,4 @@ class Talk:
                     idle = not self.queue
                 if idle:
                     self._show("out")
+                    self.on_screen = False

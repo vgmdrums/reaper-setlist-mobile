@@ -10,7 +10,7 @@ pick (any output of your interface).
   audio device REAPER has open - an interface's channels beyond what Windows lists, mono outputs, ASIO - or on a REAPER
   track named "Announcer", with that track's fader/FX/routing; needs the SWS extension).
 """
-import array, base64, hashlib, json, os, subprocess, sys, threading, time, uuid, wave
+import array, base64, hashlib, json, os, queue, subprocess, sys, threading, time, uuid, wave
 
 import pairing
 
@@ -468,10 +468,93 @@ def wav_seconds(path: str) -> float:
         return 2.0
 
 
+# one speech engine kept running (starting PowerShell and the engine each time is the slow part): a request per line
+_SERVE = _PRE.split("$synth = New-Object")[0] + r"""
+$ProgressPreference = 'SilentlyContinue'
+$synth = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer
+function Say($text, $out) {""" + _PRE.split("function Say($text, $out) {")[1] + r"""
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  try {
+    $q = $line | ConvertFrom-Json
+    $all = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices
+    $picked = $all | Where-Object { $_.DisplayName -eq $q.voice } | Select-Object -First 1
+    if (-not $picked) { $picked = $all | Where-Object { $_.DisplayName -like ('*' + ($q.voice -replace '^Microsoft ', '') + '*') } | Select-Object -First 1 }
+    if ($picked) { $synth.Voice = $picked }
+    $synth.Options.SpeakingRate = [double]$q.rate
+    if ($q.text) { Say $q.text $q.out }
+    [Console]::Out.WriteLine('GSM OK')
+  } catch { [Console]::Out.WriteLine('GSM ERR') }
+  [Console]::Out.Flush()
+}
+"""
+
+
+class _Engine:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+        self.replies = None
+
+    def _start(self):
+        enc = base64.b64encode(_SERVE.encode("utf-16-le")).decode("ascii")
+        self.proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                      "-EncodedCommand", enc], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        self.replies = queue.Queue()
+
+        def read(out, into):
+            for line in iter(out.readline, b""):
+                if line.startswith(b"GSM "):
+                    into.put(line.strip() == b"GSM OK")
+            into.put(False)
+
+        threading.Thread(target=read, args=(self.proc.stdout, self.replies), daemon=True).start()
+
+    def ask(self, text: str, voice: str, rate: float, out: str, timeout: float = 12.0) -> bool:
+        """Writes `text` spoken to `out` ("" just gets the engine ready). False if the engine can't."""
+        with self.lock:
+            try:
+                if self.proc is None or self.proc.poll() is not None:
+                    self._start()
+                line = json.dumps({"text": text, "voice": voice, "rate": rate, "out": out}) + "\n"   # (ASCII-escaped)
+                self.proc.stdin.write(line.encode("ascii"))
+                self.proc.stdin.flush()
+                return self.replies.get(timeout=timeout)
+            except Exception as e:
+                print(f"[announcer] speech engine: {e}")
+                if self.proc is not None:
+                    self.proc.kill()
+                self.proc = None
+                return False
+
+
+_engine = _Engine()
+
+
+def warm_voice(voice: str, rate: float = 1.0) -> None:
+    """Have the speech engine up before the first line is wanted."""
+    if _engine.proc is None or _engine.proc.poll() is not None:
+        _engine.ask("", voice or "Microsoft David", rate, "")
+
+
+def _say_quickly(text: str, cfg: dict):
+    """The .wav from the running engine, or None."""
+    path = _wav_path(text, cfg)
+    if _have(path):
+        return path
+    part = f"{path}.{uuid.uuid4().hex[:6]}.part"
+    if _engine.ask(text, cfg["voice"], cfg["rate"], part) and os.path.exists(part):
+        os.replace(part, path)
+        return path if _have(path) else None
+    return None
+
+
 def render_voice(text: str, voice: str, rate: float = 1.0):
     """The .wav of `text` in the voice `voice` (the announcer's own voice settings aren't used). None if it can't be made."""
     cfg = {**get_config(), "voice": voice or "Microsoft David", "rate": max(0.5, min(2.0, float(rate or 1.0)))}
-    return _render(text, cfg)
+    return _say_quickly(text, cfg) or _render(text, cfg)      # (the one-off way if the engine is in trouble)
 
 
 def speak_with(text: str, voice: str, rate: float = 1.0) -> dict:

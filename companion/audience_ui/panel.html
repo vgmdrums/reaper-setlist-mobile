@@ -63,7 +63,8 @@
   .rem .remhead .sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
   .rem .remhead .sum.empty { color: var(--muted, #9a9aa2); font-style: italic; }
   .rem .remhead .meta { font-size: 13px; color: var(--muted, #9a9aa2); white-space: nowrap; }
-  .rem .remhead .off { color: #ff9d9d; }
+  .rem .remhead .remon { min-height: 40px; min-width: 64px; }
+  .rem .remhead .remon.off { color: #ff9d9d; }
   button:disabled { opacity: .4; cursor: default; }
   .remsave { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
   .remsave button { flex: 0 0 auto; min-width: 160px; min-height: 48px; }
@@ -110,6 +111,7 @@
     <h2>REMINDERS</h2>
     <p class="hint">Messages sent for you on a timer while the show is open: either posted in the Discord chat by the bot, or shown on the screen only. The timer starts when you open the show.</p>
     <p class="hint warnText hide" id="remError"></p>
+    <p class="hint hide" id="remSent"></p>
     <div id="reminders"></div>
     <button id="addRem">+ Add a reminder</button>
     <div class="remsave"><button id="saveRem" class="go" disabled>Save reminders</button><span id="remState" class="hint"></span></div>
@@ -191,6 +193,7 @@
     <p class="hint">Whatever you type in this Discord channel is spoken (Windows voice) and played through REAPER on a track of your choice. Make a channel only you can see (and add the bot to it: View Channel + Read Message History), then pick it here. Messages typed before you switch it on are never spoken.</p>
     <p class="hint warnText hide" id="talkPublic">This channel can be seen by everyone in the server: anything typed in it will be spoken. Make it private in Discord first.</p>
     <p class="hint warnText hide" id="talkError"></p>
+    <p class="hint hide" id="talkTiming"></p>
     <label class="check"><input type="checkbox" id="talkOn"><b>Read this channel out</b></label>
     <label class="pick">Channel <select id="talkChannel"></select></label>
     <label class="pick">REAPER track <select id="talkTrack"></select></label>
@@ -326,6 +329,10 @@ function renderWipe(w) {
 function render(s) {
   renderVote(s.vote, s.vote_error);
   renderReminders(s.reminders || []);
+  $("talkTiming").textContent = s.talk && s.talk.timing ? "Last line: " + s.talk.timing : "";
+  $("talkTiming").classList.toggle("hide", !(s.talk && s.talk.timing));
+  $("remSent").textContent = s.reminder_sent || "";
+  $("remSent").classList.toggle("hide", !s.reminder_sent);
   $("remError").textContent = s.reminder_error ? "The last reminder didn't go out: " + s.reminder_error : "";
   $("remError").classList.toggle("hide", !s.reminder_error);
   channelName = s.channel_name;
@@ -418,9 +425,12 @@ function drawReminders() {
     const sum = document.createElement("span"); sum.className = "sum" + (r.text.trim() ? "" : " empty"); sum.textContent = r.text.trim() || "(no message yet)";
     const meta = document.createElement("span"); meta.className = "meta";
     const where = r.kind === "screen" ? "screen" : "chat";
-    meta.textContent = `${where} · every ${r.every} min` + (r.enabled ? "" : " · ");
-    if (!r.enabled) { const off = document.createElement("span"); off.className = "off"; off.textContent = "OFF"; meta.append(off); }
-    head.append(arrow, sum, meta);
+    meta.textContent = `${where} · every ${r.every} min`;
+    const on = document.createElement("input"); on.type = "checkbox"; on.checked = r.enabled;
+    const onLbl = document.createElement("label"); onLbl.className = "check remon" + (r.enabled ? "" : " off"); onLbl.append(on, r.enabled ? "On" : "Off");
+    onLbl.onclick = e => e.stopPropagation();                  // (ticking it doesn't unfold the line)
+    on.onchange = () => { r.enabled = on.checked; drawReminders(); saveReminders(); };     // switching off counts NOW
+    head.append(arrow, sum, meta, onLbl);
     head.onclick = () => { remOpen.has(r.id) ? remOpen.delete(r.id) : remOpen.add(r.id); drawReminders(); };
     div.append(head);
     if (!open) return div;
@@ -433,9 +443,7 @@ function drawReminders() {
     text.value = r.text;
     const every = document.createElement("input"); every.type = "number"; every.min = 1; every.max = 720; every.value = r.every;
     const secs = document.createElement("input"); secs.type = "number"; secs.min = 3; secs.max = 120; secs.value = r.secs;
-    const on = document.createElement("input"); on.type = "checkbox"; on.checked = r.enabled;
-    const onLbl = document.createElement("label"); onLbl.className = "check"; onLbl.append(on, "On");
-    const row1 = document.createElement("div"); row1.className = "remrow"; row1.append(kind, onLbl);
+    const row1 = document.createElement("div"); row1.className = "remrow"; row1.append(kind);
     const row2 = document.createElement("div"); row2.className = "remrow";
     const lblE = document.createElement("span"); lblE.textContent = "every"; const lblM = document.createElement("span"); lblM.textContent = "minutes";
     row2.append(lblE, every, lblM);
@@ -449,9 +457,8 @@ function drawReminders() {
     text.oninput = change(() => { r.text = text.value; now.disabled = !r.text.trim(); now.title = now.disabled ? "Write the message first" : ""; });
     every.oninput = change(() => { r.every = Number(every.value) || 10; });
     secs.oninput = change(() => { r.secs = Number(secs.value) || 12; });
-    on.onchange = () => { r.enabled = on.checked; setRemDirty(true); };
     now.onclick = async () => { if (!(await saveReminders())) return; await send("/reminders/send", { id: r.id }, r.kind === "chat" ? "Posted in the chat" : "Sent to the screen"); };
-    del.onclick = () => { if (!confirm("Remove this reminder?")) return; reminders.splice(i, 1); remOpen.delete(r.id); setRemDirty(true); drawReminders(); };
+    del.onclick = () => { if (!confirm("Remove this reminder?")) return; reminders.splice(i, 1); remOpen.delete(r.id); drawReminders(); saveReminders(); };
     div.append(row1, text, row2, row3);
     return div;
   }));

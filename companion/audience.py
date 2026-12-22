@@ -176,6 +176,7 @@ class Audience:
         self.talk = talk.Talk(self, discord, from_a_person)
         self.tracks = lambda: []                  # names of the REAPER project's tracks: given by the app
         self.rem_last = {}                  # reminder id -> when it last went out (or the timer started)
+        self.rem_sent = ""
         self.rem_error = ""
         self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
@@ -289,6 +290,18 @@ class Audience:
                     {"content": body[:2000], "allowed_mentions": {"parse": []}})
         else:
             self.emit({"type": "notice", "id": f"rem-{r['id']}-{int(time.time())}", "text": r["text"], "secs": r["secs"]})
+        self.note_sent(r)
+
+    def note_sent(self, r: dict) -> None:
+        """Keeps a trace of every reminder that goes out (shown in the controls, and in sent.log next to the settings)."""
+        where = "Discord chat" if r["kind"] == "chat" else "screen only"
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  reminder -> {where}: {' '.join(r['text'].split())[:80]}"
+        self.rem_sent = "Last sent " + line
+        try:
+            with open(os.path.join(os.path.dirname(pairing.CONFIG_FILE), "sent.log"), "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
 
     def reminders_due(self):
         """Sends each switched-on reminder whose time has come (only while the show is open)."""
@@ -895,8 +908,8 @@ def register(app, valid_token):
                    "vote": hub.votes.snapshot(), "vote_error": hub.votes.error,
                    "video_behind": cfg["video_behind"], "local": is_local(request), "regions": hub.regions(),
                    "wiping": hub.wiping, "channel_name": cfg["channel_name"],
-                   "reminders": cfg["reminders"], "reminder_error": hub.rem_error,
-                   "talk": {**cfg["talk"], "error": hub.talk.error, "spoken": hub.talk.spoken},
+                   "reminders": cfg["reminders"], "reminder_error": hub.rem_error, "reminder_sent": hub.rem_sent,
+                   "talk": {**cfg["talk"], "error": hub.talk.error, "spoken": hub.talk.spoken, "timing": hub.talk.timing},
                    "tracks": hub.tracks()}
         if out["local"]:           # the bot token itself is never sent back
             out |= {"has_token": bool(cfg["token"]), "guild_id": cfg["guild_id"], "channel_id": cfg["channel_id"],
