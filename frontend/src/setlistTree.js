@@ -118,6 +118,26 @@ export function sequence(node) {
   return out;
 }
 
+// The whole seconds a song adds to the set. Each song is cut to whole seconds first, as its row shows it, so the
+// rows, the section headers and the set total add up exactly.
+//  - A pick-a-cover counts its longest choice (not its waiting region), so the set time is the most it can run.
+//    The tie breaker is extra and not counted.
+//  - Any other folder plays its own region and then its choice.
+//  - A looping region lasts as long as you let it, so it counts nothing.
+export function songTime(item, getLiveItem) {
+  const own = () => { if (item.infiniteLoop) return 0; const r = getLiveItem(item); return Math.max(0, Math.floor((r.end || 0) - (r.start || 0))) || 0; };
+  const choices = (item.isFolder && item.children) || [];
+  if (!choices.length || (item.infiniteLoop && !item.keycommand)) return own();
+  const length = choice => sequence(choice).reduce((sum, song) => sum + songTime(song, getLiveItem), 0);
+  if (item.keycommand) return Math.max(...choices.map(length));
+  return own() + length(choices[Math.min(item.selectedChildIdx ?? 0, choices.length - 1)]);
+}
+
+// The set's length: everything that plays in order. A soundcheck is not part of the set.
+export function setTime(songs, getLiveItem) {
+  return songs.filter(s => !s._isSoundcheck).reduce((sum, song) => sum + songTime(song, getLiveItem), 0);
+}
+
 // The song that is playing: `item` itself, or its choice number `childIdx` (and, when that choice is a section,
 // the song number `subIdx` of it).
 export function targetOf(item, childIdx, subIdx = 0, subChild = -1) {

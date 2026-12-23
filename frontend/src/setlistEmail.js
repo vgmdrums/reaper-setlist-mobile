@@ -1,6 +1,6 @@
 // The setlist as an email: numbered songs with their lengths, section headings, and each "choose a song" folder with
 // its choices under one number. Sections that are switched off are left out.
-import { playOrder, sequence } from "./setlistTree";
+import { playOrder, sequence, setTime } from "./setlistTree";
 
 const esc = s => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const clock = s => { const t = Math.max(0, Math.floor(s || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
@@ -41,12 +41,7 @@ export function buildSetlistEmail(name, items, getLiveItem) {
   }
   walk(items, 0);
 
-  // (the running time counts a folder's first choice, or the one set for timing; looping songs are not counted)
-  const total = order.filter(i => !i.infiniteLoop).reduce((sum, item) => {
-    if (!isChooser(item)) return sum + length(item);
-    const choice = item.children[Math.min(item.selectedChildIdx ?? 0, item.children.length - 1)];
-    return sum + sequence(choice).reduce((t, s) => t + length(s), 0);
-  }, 0);
+  const total = setTime(order, getLiveItem);
   lines.push("", `Running time about ${clock(total)}`);
   const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#333;max-width:600px;">`
     + `<h2 style="margin:0 0 16px;">${esc(name)}</h2><table style="border-collapse:collapse;width:100%;">${rows.join("")}</table>`

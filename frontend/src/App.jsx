@@ -14,6 +14,7 @@ import {
   MAX_NEST, findNode, updateNode, removeNode, insertNode, insertAfter, isInside, canNest, canAddSection,
   playOrder, sequence, targetOf, itemsOf, sections, mapSections, moveNode, dropSpot, isBranch, findRegion, withRegion, syncRegions,
 } from "./setlistTree";
+import { songTime, setTime } from "./setlistTree";
 import { buildSetlistEmail } from "./setlistEmail";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -357,7 +358,7 @@ function ChildRow({ child, parentIdx, childIdx, isSelected, isCurrent, isPlaying
       </div>
       <div className="sl-actions">
         {editMode ? (<>
-          <button className={"sl-btn" + (isSelected ? " sel-child" : "")} onClick={onSelect} title="Use this for total time">●</button>
+          <button className={"sl-btn" + (isSelected ? " sel-child" : "")} onClick={onSelect} title="The default choice (plays if an audience vote gets no votes)">●</button>
           {onEditVote && <button className={"sl-btn" + (live.vote || (live.isFolder && live.keycommand) ? " vote-on" : "")} onClick={() => onEditVote(live)} title="Audience vote">🗳</button>}
           <button className="sl-btn remove" onClick={onRemove} title="Remove">✕</button>
         </>) : (
@@ -400,8 +401,8 @@ function ContainerHeader({ item, editMode, highlighted, onCollapse, onRename, on
           {activeChildName && <span style={{color:'var(--blue)',marginLeft:8,fontWeight:400,textTransform:'none',fontSize:'0.85em'}}>→ {activeChildName}</span>}
         </span>
       )}
-      {totalTime && <span className="container-total-time" title="Length of this section">{totalTime}</span>}
       {hasPACWaiting && <span className="waiting-input-flash">WAITING</span>}
+      {totalTime && <span className="container-total-time" title="Length of this section">{totalTime}</span>}
       {editMode && (
         <div className="container-actions">
           <button className="container-btn" onClick={() => onAddChild(item.id)} title="Add highlighted region">+ Region</button>
@@ -2409,6 +2410,8 @@ function MobileStageView({
     const song = choicePlaying && item.isContainer ? getLiveItem(targetOf(folder, kcNum, currentSubIndex) || item) : live;
     const dur = (live.end || 0) - (live.start || 0);
     const sdur = (song.end || 0) - (song.start || 0);
+    // the time the row adds to the set (a pick-a-song: the choice that counts), so the rows add up to the headers
+    const counted = item.isContainer ? (item.infiniteLoop ? 0 : Math.floor(dur)) : songTime(item, getLiveItem);
     const progress = isCurrent && isPlaying && !currentTie && sdur > 0 && !item.isContainer      // (a section shows it on its song)
       ? Math.max(0, Math.min(1, (position - (song.start || 0)) / sdur)) : 0;
     const tap = inChoice
@@ -2433,7 +2436,7 @@ function MobileStageView({
         {!inChoice && (item.vote || (item.isFolder && item.keycommand)) && <span className="mstage-flag vote">VOTE</span>}
         {inChoice && item.isFolder && item.keycommand && <span className="mstage-flag">⌨ {(item.children || []).length}</span>}
         {sheetsFor(live.name).length > 0 && <span className="mstage-flag sheet">SHEET</span>}
-        <span className="mstage-dur">{item.infiniteLoop ? "∞" : dur ? fmt(dur) : ""}</span>
+        <span className="mstage-dur">{counted > 0 ? fmt(counted) : ""}</span>
         {progress > 0 && <div className="mstage-prog" style={{ width: `${progress * 100}%` }} />}
       </div>
     );
@@ -2449,8 +2452,8 @@ function MobileStageView({
           onClick={() => toggleStageCollapsed(node.id)}>
           {node.isSoundcheck && <span className="mstage-sc-badge">SC</span>}
           <span className="mstage-sec-name">{node.name}</span>
-          {sectionTime(node) && <span className="mstage-sec-time">{sectionTime(node)}</span>}
           {playingChild && <span className="mstage-sec-playing">→ {getLiveItem(playingChild).name}</span>}
+          {sectionTime(node) && <span className="mstage-sec-time">{sectionTime(node)}</span>}
           <span className="mstage-sec-toggle">{collapsed ? "▶" : "▼"}</span>
         </div>
         {!collapsed && body()}
@@ -3621,17 +3624,6 @@ export default function App() {
     return { ...live, ...(item.rid !== undefined ? { rid: item.rid } : {}), ...(item.guid ? { guid: item.guid } : {}) };
   }
 
-  // Helper: effective duration for Pick A Cover items uses the selected child (timingChildIdx = selectedChildIdx, default 0)
-  function getEffectiveDuration(item) {
-    const r = getLiveItem(item);
-    if (item.isFolder && item.keycommand && (item.children || []).length > 0) {
-      const idx = Math.min(item.selectedChildIdx ?? 0, item.children.length - 1);
-      const choice = item.children[idx];
-      return sequence(choice).reduce((sum, song) => { const cr = getLiveItem(song); return sum + (cr.end || 0) - (cr.start || 0); }, 0);
-    }
-    return (r.end || 0) - (r.start || 0);
-  }
-
   useEffect(() => {
     function onKey(e) {
       if (showFileMenu || showProject || showConsole || showDrawer) return;
@@ -4150,29 +4142,17 @@ export default function App() {
 
   // ── Stage timing ───────────────────────────────────────────────────────────
   const isPickACover = (item) => !!(item && item.isFolder && item.keycommand);
-  const stageTotalTime = playbackItems
-    .filter(i => !i.infiniteLoop && !i._isSoundcheck)
-    .reduce((sum, item) => sum + getEffectiveDuration(item), 0);
-  const stageElapsed = playbackItems.slice(0, Math.max(0, currentIndex))
-    .filter(i => !i.infiniteLoop && !i._isSoundcheck)
-    .reduce((sum, item) => sum + getEffectiveDuration(item), 0)
-    + (currentIndex >= 0 && playbackItems[currentIndex] && !playbackItems[currentIndex]._isSoundcheck
-      ? (() => {
-          const item = playbackItems[currentIndex];
-          if (item.infiniteLoop || isPickACover(item)) {
-            // Pick A Cover: use position within the active child's region
-            if (isPickACover(item) && (item.children || []).length > 0) {
-              const activeChild = targetOf(item, currentChildIndex >= 0 ? currentChildIndex : 0, currentSubIndex) || item;
-              const cr = getLiveItem(activeChild);
-              return Math.max(0, position - (cr?.start || 0));
-            }
-            const r = getLiveItem(item);
-            return Math.max(0, position - (r.start||0));
-          }
-          const r = getLiveItem(item);
-          return Math.max(0, Math.min(position - (r.start||0), (r.end||0) - (r.start||0)));
-        })()
-      : 0);
+  const stageTotalTime = setTime(playbackItems, getLiveItem);
+  // how far through the set: the songs before this one, plus how far into it REAPER is
+  const stageElapsed = setTime(playbackItems.slice(0, Math.max(0, currentIndex)), getLiveItem)
+    + (() => {
+      const item = currentIndex >= 0 ? playbackItems[currentIndex] : null;
+      if (!item || item._isSoundcheck) return 0;
+      const pick = isPickACover(item) && (item.children || []).length > 0;
+      if (pick ? currentChildIndex < 0 : item.infiniteLoop) return 0;          // waiting, or looping: not counted
+      const r = getLiveItem(pick ? targetOf(item, currentChildIndex, currentSubIndex) || item : item);
+      return Math.max(0, Math.min(position - (r.start || 0), songTime(item, getLiveItem)));
+    })();
 
   // Load saved settings when setlist changes; collapse all stage containers by default
   useEffect(() => {
@@ -4376,16 +4356,10 @@ export default function App() {
   const openRegionMenu = isAdmin ? (region, e) => setSongMenu({ x: e.clientX, y: e.clientY, item: region, isRegion: true }) : undefined;
   const sayFor = isAdmin ? name => announcement(name, announceTexts, announcePrefix) : undefined;
 
-  // How long a section runs, as written next to its name. A pick-a-song counts one song (even when its own region
-  // loops while it waits); "+ ∞" says there is also a part that lasts as long as you let it.
+  // How long a section runs, as shown on its header (see songTime).
   function sectionTime(section) {
-    let t = 0, open = false;
-    for (const song of playOrder(section.children)) {
-      const chooser = song.isFolder && song.keycommand && (song.children || []).length > 0;
-      if (song.infiniteLoop) open = true;
-      if (chooser || !song.infiniteLoop) t += getEffectiveDuration(song);
-    }
-    return t > 0 ? `${fmt(t)}${open ? " + ∞" : ""}` : open ? "∞" : "";
+    const t = playOrder(section.children).reduce((sum, song) => sum + songTime(song, getLiveItem), 0);
+    return t > 0 ? fmt(t) : "";
   }
 
   // What the header of a collapsed section says: the song playing in it, else the selected one.
@@ -4928,7 +4902,7 @@ export default function App() {
         <div className="t-right">
           <span className="t-count">{playbackItems.length} ITEMS</span>
           {playbackItems.length > 0 && (
-            <span className="t-total">{fmt(playbackItems.filter(i => !i.infiniteLoop).reduce((a,i) => a+getEffectiveDuration(i), 0))} TOTAL</span>
+            <span className="t-total" title="The longest the set can run (soundcheck not included)">{fmt(stageTotalTime)} TOTAL</span>
           )}
         </div>
       </footer>

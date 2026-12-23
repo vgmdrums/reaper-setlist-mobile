@@ -22,6 +22,8 @@ import pairing
 
 DEFAULT_TO = "lamegenieband@gmail.com"
 SHARED_SOURCE = r"N:\CodeProjects\reaper-setlist-exe\backend\main.py"      # where the drum cover builder reads it
+# a sign-in handed over from the other PC through Google Drive: taken in (kept encrypted) and the file removed
+HANDOVER = [rf"{d}:\My Drive\Genius ReaSetlist\email-login.json" for d in "DEFGHIJKLMNOPQRSTUVWXYZ"]
 ADDRESS = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
 _lock = threading.Lock()
 
@@ -80,11 +82,35 @@ def _shared_login() -> tuple:
     return (found[0].group(1), found[1].group(1)) if all(found) else ("", "")
 
 
+def _keep(sender: str, password: str):
+    with _lock:
+        _save({**_load(), "sender": sender, "password": base64.b64encode(_dpapi("CryptProtectData", password.encode())).decode()})
+
+
+def _take_handover() -> tuple:
+    for path in HANDOVER:
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                data = json.load(f)
+            sender, password = str(data["sender"]).strip(), "".join(str(data["password"]).split())
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if ADDRESS.match(sender) and password and password.isascii():
+            _keep(sender, password)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return sender, password
+    return "", ""
+
+
 def _login() -> tuple:
     """(sender, password): the account set up in Settings if there is one, else the drum cover builder's."""
     data = _load()
     if not (data.get("sender") and data.get("password")):
-        return _shared_login()
+        shared = _shared_login()
+        return shared if all(shared) else _take_handover()
     try:
         return data["sender"], _dpapi("CryptUnprotectData", base64.b64decode(data["password"])).decode()
     except (MailError, ValueError):
@@ -111,18 +137,46 @@ def recipients(to: str) -> list:
     return found
 
 
-def _sign_in(sender: str, password: str, then=None):
+def _context():
+    context = ssl.create_default_context()                  # Windows' own certificates...
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20, context=ssl.create_default_context()) as server:
-            server.login(sender, password)
-            if then:
-                then(server)
-    except smtplib.SMTPAuthenticationError:
-        raise MailError("Gmail rejected that sign-in. It needs an app password (16 letters), not your normal password.")
-    except smtplib.SMTPRecipientsRefused:
-        raise MailError("Gmail refused those addresses.")
-    except (smtplib.SMTPException, OSError) as e:
-        raise MailError(f"Could not send through Gmail. Is this PC online? ({type(e).__name__})")
+        import certifi
+        context.load_verify_locations(certifi.where())      # ...and a full list, for a PC that hasn't fetched Gmail's yet
+    except Exception:
+        pass
+    return context
+
+
+def _sign_in(sender: str, password: str, then=None):
+    """Signs in to Gmail and does `then` with the connection. Port 465 first, else 587 (some networks and antivirus
+    programs block one of them)."""
+    problems = []
+    for port in (465, 587):
+        signed_in = False
+        try:
+            server = (smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=15, context=_context()) if port == 465
+                      else smtplib.SMTP("smtp.gmail.com", port, timeout=15))
+            with server:
+                if port == 587:
+                    server.starttls(context=_context())
+                server.login(sender, password)
+                signed_in = True
+                if then:
+                    then(server)
+            return
+        except smtplib.SMTPAuthenticationError:
+            raise MailError("Gmail rejected that sign-in. It needs an app password (16 letters), not your normal password.")
+        except smtplib.SMTPRecipientsRefused:
+            raise MailError("Gmail refused those addresses.")
+        except (smtplib.SMTPException, OSError) as e:
+            problems.append(f"port {port}: {type(e).__name__}: {str(e)[:120]}")
+            if signed_in:
+                break                                        # it may have gone out: never send it twice
+    detail = "; ".join(problems)
+    if "CERTIFICATE_VERIFY_FAILED" in detail:
+        raise MailError(f"Gmail's certificate did not check out. An antivirus that scans email usually causes this: "
+                        f"turn its mail scanning off. ({detail})")
+    raise MailError(f"Could not connect to Gmail. A firewall or antivirus may be blocking this app. ({detail})")
 
 
 def set_account(sender: str, password: str) -> dict:
@@ -133,8 +187,7 @@ def set_account(sender: str, password: str) -> dict:
     if not password or not password.isascii():
         raise MailError("Enter the app password.")
     _sign_in(sender, password)
-    with _lock:
-        _save({**_load(), "sender": sender, "password": base64.b64encode(_dpapi("CryptProtectData", password.encode())).decode()})
+    _keep(sender, password)
     return status()
 
 

@@ -1040,8 +1040,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--ui);font-size:14px
 .container-collapse-btn { background: none; border: none; color: var(--text3); cursor: pointer; font-size: 9px; padding: 2px 4px; }
 .container-name { font-family: var(--mono); font-size: 20px; letter-spacing: .08em; color: var(--text); font-weight: 700; text-transform: uppercase; flex: 0 1 auto; min-width: 0; }
 .container-name-input { flex: 1; background: var(--bg2); border: 1px solid var(--border2); color: var(--text); font-family: var(--mono); font-size: 10px; padding: 2px 4px; border-radius: 2px; }
-.container-total-time { font-family: var(--mono); font-size: 16px; font-weight: 700; color: var(--text); background: rgba(255,255,255,.1); padding: 2px 8px; border-radius: 5px; flex-shrink: 0; white-space: nowrap; }
+.container-total-time { font-family: var(--mono); font-size: 16px; font-weight: 700; color: var(--text); background: rgba(255,255,255,.1); padding: 2px 8px; border-radius: 5px; flex-shrink: 0; white-space: nowrap; margin-left: auto; }
 .container-actions { display: flex; gap: 4px; margin-left: auto; }
+.container-total-time ~ .container-actions { margin-left: 4px; }
 .container-btn { background: var(--bg2); border: 1px solid var(--border2); color: var(--text3); cursor: pointer; border-radius: 3px; font-size: 10px; padding: 2px 6px; }
 .container-btn:hover { color: var(--text); border-color: var(--blue); }
 .container-btn.remove:hover { color: #e84343; border-color: #e84343; }
@@ -2280,10 +2281,10 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 .region-row.dragging { opacity: .4; }
 .mstage-sec-hdr.nested { position: static; }
 .mstage-sec-time { font-family: var(--mono); font-size: calc(17px * var(--list-zoom)); letter-spacing: 0; text-transform: none; color: var(--text);
-  background: rgba(255,255,255,.1); padding: 1px 9px; border-radius: 6px; flex-shrink: 0; white-space: nowrap; }
-/* an open section's header is a solid coloured bar (amber for soundcheck), so where it starts is plain at a glance */
-.mstage-sec-hdr.open { background: #1f5796; color: #fff; padding-top: 10px; padding-bottom: 10px; }
-.mstage-sec-hdr.open.sc { background: #7d5b0c; }
+  background: rgba(255,255,255,.1); padding: 1px 9px; border-radius: 6px; flex-shrink: 0; white-space: nowrap; margin-left: auto; }
+.mstage-sec-time ~ .mstage-sec-toggle { margin-left: 0; }
+/* an open section's header is a solid grey bar: where it starts is plain, without pulling the eye from the songs */
+.mstage-sec-hdr.open { background: #26262d; color: #fff; padding-top: 10px; padding-bottom: 10px; }
 .mstage-sec-hdr.open .mstage-sec-toggle, .mstage-sec-hdr.open .mstage-sec-playing { color: #fff; }
 .mstage-sec-hdr.open .mstage-sec-time { background: rgba(0,0,0,.3); color: #fff; }
 .ctx-backdrop { position: fixed; inset: 0; z-index: 4000; }
