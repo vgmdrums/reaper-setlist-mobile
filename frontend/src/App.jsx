@@ -400,8 +400,8 @@ function ContainerHeader({ item, editMode, highlighted, onCollapse, onRename, on
           {activeChildName && <span style={{color:'var(--blue)',marginLeft:8,fontWeight:400,textTransform:'none',fontSize:'0.85em'}}>→ {activeChildName}</span>}
         </span>
       )}
+      {totalTime && <span className="container-total-time" title="Length of this section">{totalTime}</span>}
       {hasPACWaiting && <span className="waiting-input-flash">WAITING</span>}
-      {totalTime > 0 && <span className="container-total-time">{fmt(totalTime)}</span>}
       {editMode && (
         <div className="container-actions">
           <button className="container-btn" onClick={() => onAddChild(item.id)} title="Add highlighted region">+ Region</button>
@@ -2128,7 +2128,7 @@ function MobileStageView({
   isPlaying, position, stageElapsed, stageTotalTime,
   stageCollapsed, toggleStageCollapsed, getLiveItem, onCollapseAll, onExpandAll,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
-  playItem, directId, canControl,
+  playItem, directId, canControl, sectionTime,
   tieNames, tieLoops, currentTie, onTieBreak,
   onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, companionVersion, onSheetViewerChange, settings, vote,
 }) {
@@ -2445,10 +2445,11 @@ function MobileStageView({
     const playingChild = itemsOf(node).find(c => c.id === currentPlayingItemId);
     return (
       <div key={node.id} className={level ? "mstage-nested" : undefined}>
-        <div className={`mstage-sec-hdr${node.isSoundcheck ? " sc" : ""}${level ? " nested" : ""}`}
+        <div className={`mstage-sec-hdr${node.isSoundcheck ? " sc" : ""}${level ? " nested" : ""}${collapsed ? "" : " open"}`}
           onClick={() => toggleStageCollapsed(node.id)}>
           {node.isSoundcheck && <span className="mstage-sc-badge">SC</span>}
           <span className="mstage-sec-name">{node.name}</span>
+          {sectionTime(node) && <span className="mstage-sec-time">{sectionTime(node)}</span>}
           {playingChild && <span className="mstage-sec-playing">→ {getLiveItem(playingChild).name}</span>}
           <span className="mstage-sec-toggle">{collapsed ? "▶" : "▼"}</span>
         </div>
@@ -4375,14 +4376,16 @@ export default function App() {
   const openRegionMenu = isAdmin ? (region, e) => setSongMenu({ x: e.clientX, y: e.clientY, item: region, isRegion: true }) : undefined;
   const sayFor = isAdmin ? name => announcement(name, announceTexts, announcePrefix) : undefined;
 
+  // How long a section runs, as written next to its name. A pick-a-song counts one song (even when its own region
+  // loops while it waits); "+ ∞" says there is also a part that lasts as long as you let it.
   function sectionTime(section) {
-    let t = 0;
-    for (const child of section.children || []) {
-      if (child.isContainer) { if (!child.disabled) t += sectionTime(child); continue; }
-      if (child.infiniteLoop) continue;
-      t += getEffectiveDuration(child);
+    let t = 0, open = false;
+    for (const song of playOrder(section.children)) {
+      const chooser = song.isFolder && song.keycommand && (song.children || []).length > 0;
+      if (song.infiniteLoop) open = true;
+      if (chooser || !song.infiniteLoop) t += getEffectiveDuration(song);
     }
-    return t;
+    return t > 0 ? `${fmt(t)}${open ? " + ∞" : ""}` : open ? "∞" : "";
   }
 
   // What the header of a collapsed section says: the song playing in it, else the selected one.
@@ -4839,7 +4842,7 @@ export default function App() {
           stageCollapsed={stageCollapsed} toggleStageCollapsed={toggleStageCollapsed} getLiveItem={getLiveItem}
           onCollapseAll={collapseAllStage} onExpandAll={expandAllStage}
           setFocusedIndex={setFocusedIndex} setFocusedSCItemId={setFocusedSCItemId} setFocusedNestedItemId={setFocusedNestedItemId}
-          playItem={playItem} directId={directId}
+          playItem={playItem} directId={directId} sectionTime={sectionTime}
           canControl={canControl}
           tieNames={tieNames} tieLoops={tieLoops} currentTie={currentTie} onTieBreak={playTieBreak}
           onPlayPause={handleTransportPlayPause} onStop={stopPlayback} onNext={() => stepSong(1)} onPrev={() => stepSong(-1)}
