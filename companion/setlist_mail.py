@@ -1,7 +1,11 @@
 """Emails the setlist from this PC, through Gmail.
 
-The sending account is set up once, in the app's Settings, with a Google "app password". The password is kept encrypted
-for this Windows user (DPAPI), stays on this PC and is never sent back to a screen.
+It signs in the way the drum cover builder does, so on a PC that already has that sign-in there is nothing to set up:
+the DRUMCOVER_EMAIL_USER / DRUMCOVER_EMAIL_PASS environment variables, else the older Genius SetList app's settings
+file. It is read when needed and not copied; nothing secret is part of this program.
+
+On another PC the account is set up once in the app's Settings with a Google "app password", which is kept encrypted
+for that Windows user (DPAPI). Either way the password never goes to a screen.
 """
 import base64
 import ctypes
@@ -17,6 +21,7 @@ from email.message import EmailMessage
 import pairing
 
 DEFAULT_TO = "lamegenieband@gmail.com"
+SHARED_SOURCE = r"N:\CodeProjects\reaper-setlist-exe\backend\main.py"      # where the drum cover builder reads it
 ADDRESS = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
 _lock = threading.Lock()
 
@@ -61,10 +66,37 @@ def _dpapi(function: str, raw: bytes) -> bytes:
         ctypes.windll.kernel32.LocalFree(result.data)
 
 
-def status() -> dict:
+def _shared_login() -> tuple:
+    """(sender, password) of the drum cover builder's sign-in, or ("", "") when this PC doesn't have it."""
+    user, password = os.environ.get("DRUMCOVER_EMAIL_USER"), os.environ.get("DRUMCOVER_EMAIL_PASS")
+    if user and password:
+        return user, password
+    try:
+        with open(SHARED_SOURCE, encoding="utf-8", errors="replace") as f:
+            source = f.read()
+    except OSError:
+        return "", ""
+    found = [re.search(rf'^{name}\s*=\s*"([^"]+)"', source, re.M) for name in ("SMTP_USER", "SMTP_PASS")]
+    return (found[0].group(1), found[1].group(1)) if all(found) else ("", "")
+
+
+def _login() -> tuple:
+    """(sender, password): the account set up in Settings if there is one, else the drum cover builder's."""
     data = _load()
-    return {"to": data.get("to") or DEFAULT_TO, "sender": data.get("sender", ""),
-            "ready": bool(data.get("sender") and data.get("password"))}
+    if not (data.get("sender") and data.get("password")):
+        return _shared_login()
+    try:
+        return data["sender"], _dpapi("CryptUnprotectData", base64.b64decode(data["password"])).decode()
+    except (MailError, ValueError):
+        raise MailError("The saved password cannot be read on this PC. Enter it again.")
+
+
+def status() -> dict:
+    try:
+        sender, password = _login()
+    except MailError:
+        sender, password = _load().get("sender", ""), ""
+    return {"to": _load().get("to") or DEFAULT_TO, "sender": sender, "ready": bool(sender and password)}
 
 
 def recipients(to: str) -> list:
@@ -113,19 +145,16 @@ def forget_account() -> dict:
 
 
 def send(to: str, subject: str, html: str, text: str) -> list:
-    data, found = _load(), recipients(to)
-    if not (data.get("sender") and data.get("password")):
+    found = recipients(to)
+    sender, password = _login()
+    if not (sender and password):
         raise MailError("Set up the account to send from first.")
-    try:
-        password = _dpapi("CryptUnprotectData", base64.b64decode(data["password"])).decode()
-    except (MailError, ValueError):
-        raise MailError("The saved password cannot be read on this PC. Enter it again.")
     message = EmailMessage()
-    message["From"], message["To"] = data["sender"], ", ".join(found)
+    message["From"], message["To"] = sender, ", ".join(found)
     message["Subject"] = " ".join((subject or "Setlist").split())[:200]
     message.set_content(text)
     message.add_alternative(html, subtype="html")
-    _sign_in(data["sender"], password, lambda server: server.send_message(message))
+    _sign_in(sender, password, lambda server: server.send_message(message))
     with _lock:
         _save({**_load(), "to": ", ".join(found)})          # offered again next time, on every screen
     return found

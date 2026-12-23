@@ -2241,6 +2241,18 @@ button.pad-chip { padding: 6px 14px; cursor: pointer; font-family: inherit; }
 /* ── Audience vote ── */
 .vote-badge, .mstage-flag.vote { color: #ec4899; background: rgba(236,72,153,.16); }
 .mstage-flag.vote { font-family: var(--mono); font-size: 10px; letter-spacing: .08em; padding: 2px 5px; border-radius: 3px; }
+/* the chips on a stage row (∞, VOTE, SHEET, how many songs): big enough to read from across the stage */
+.mstage-flag, .mstage-flag.loop, .mstage-flag.vote, .mstage-flag.sheet {
+  flex-shrink: 0; font-family: var(--mono); font-weight: 700; line-height: 1.2; white-space: nowrap;
+  font-size: calc(18px * var(--list-zoom)); padding: calc(5px * var(--list-zoom)) calc(11px * var(--list-zoom)); border-radius: 7px;
+}
+.mstage-flag { background: rgba(255,255,255,.08); }
+.mstage-flag.sheet { background: none; border-width: 2px; }
+.mstage-flag.vote { background: rgba(236,72,153,.2); }
+.mstage-flag.loop { background: rgba(74,158,255,.18); font-size: calc(30px * var(--list-zoom)); line-height: .75; }
+.mstage-sc-badge { font-size: calc(16px * var(--list-zoom)); padding: 3px 9px; border-radius: 6px; }
+.narrow .mstage-flag { font-size: calc(14px * var(--list-zoom)); padding: 3px 7px; }
+.narrow .mstage-flag.loop { font-size: calc(23px * var(--list-zoom)); }
 .sl-btn.vote-on { border-color: #ec4899; color: #ec4899; }
 .mstage-vote { display: flex; align-items: baseline; gap: 10px; padding: 6px 14px; border-top: 1px solid var(--border); }
 .vote-dlg { width: 440px; max-height: 92vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
