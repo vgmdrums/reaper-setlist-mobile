@@ -1897,6 +1897,8 @@ function SetlistMailSettings({ name, build }) {
     {account ? (<>
       <p className="sd-hint">To send, this PC signs in to a Gmail account with an app password: in that Google account,
         open Security, then 2-Step Verification, then App passwords. The password is kept on this PC only.</p>
+      <p className="sd-hint">Or type nothing: put <b>email-login.json</b> in this PC's Downloads folder or Google Drive,
+        then close Settings and open it again.</p>
       <div className="ann-row"><span>Send from</span>
         <input type="email" className="ann-input" value={account.sender} spellCheck={false} autoCapitalize="none"
           aria-label="Gmail address to send from" onChange={e => setAccount({ ...account, sender: e.target.value })} /></div>

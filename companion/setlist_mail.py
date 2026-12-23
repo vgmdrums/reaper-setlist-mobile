@@ -22,9 +22,10 @@ import pairing
 
 DEFAULT_TO = "lamegenieband@gmail.com"
 SHARED_SOURCE = r"N:\CodeProjects\reaper-setlist-exe\backend\main.py"      # where the drum cover builder reads it
-# a sign-in handed over from the other PC through Google Drive: taken in (kept encrypted) and the file removed
+# a sign-in handed over from the other PC (Google Drive, or downloaded): taken in (kept encrypted), the file removed
 HANDOVER = [rf"{d}:\My Drive\Genius ReaSetlist\email-login.json" for d in "DEFGHIJKLMNOPQRSTUVWXYZ"]      # Drive as a disk
 HANDOVER.append(os.path.expanduser(r"~\My Drive\Genius ReaSetlist\email-login.json"))                # or as a folder
+HANDOVER.append(os.path.expanduser(r"~\Downloads\email-login.json"))     # or fetched from drive.google.com
 ADDRESS = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
 _lock = threading.Lock()
 
