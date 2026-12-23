@@ -23,7 +23,8 @@ import pairing
 DEFAULT_TO = "lamegenieband@gmail.com"
 SHARED_SOURCE = r"N:\CodeProjects\reaper-setlist-exe\backend\main.py"      # where the drum cover builder reads it
 # a sign-in handed over from the other PC through Google Drive: taken in (kept encrypted) and the file removed
-HANDOVER = [rf"{d}:\My Drive\Genius ReaSetlist\email-login.json" for d in "DEFGHIJKLMNOPQRSTUVWXYZ"]
+HANDOVER = [rf"{d}:\My Drive\Genius ReaSetlist\email-login.json" for d in "DEFGHIJKLMNOPQRSTUVWXYZ"]      # Drive as a disk
+HANDOVER.append(os.path.expanduser(r"~\My Drive\Genius ReaSetlist\email-login.json"))                # or as a folder
 ADDRESS = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
 _lock = threading.Lock()
 
@@ -150,7 +151,7 @@ def _context():
 def _sign_in(sender: str, password: str, then=None):
     """Signs in to Gmail and does `then` with the connection. Port 465 first, else 587 (some networks and antivirus
     programs block one of them)."""
-    problems = []
+    problems, answered, signed_in = [], False, False
     for port in (465, 587):
         signed_in = False
         try:
@@ -170,13 +171,19 @@ def _sign_in(sender: str, password: str, then=None):
             raise MailError("Gmail refused those addresses.")
         except (smtplib.SMTPException, OSError) as e:
             problems.append(f"port {port}: {type(e).__name__}: {str(e)[:120]}")
+            answered = answered or isinstance(e, smtplib.SMTPResponseException)      # it got through, and Gmail said no
             if signed_in:
                 break                                        # it may have gone out: never send it twice
     detail = "; ".join(problems)
     if "CERTIFICATE_VERIFY_FAILED" in detail:
         raise MailError(f"Gmail's certificate did not check out. An antivirus that scans email usually causes this: "
                         f"turn its mail scanning off. ({detail})")
-    raise MailError(f"Could not connect to Gmail. A firewall or antivirus may be blocking this app. ({detail})")
+    if signed_in:
+        raise MailError(f"Signed in to Gmail, but sending failed: {detail}. Check the Sent folder before trying again.")
+    if answered:
+        raise MailError(f"Gmail would not go on: {detail}")
+    raise MailError(f"Could not connect to Gmail: {detail}. Check this PC's internet, or an antivirus that may be "
+                    f"blocking this app.")
 
 
 def set_account(sender: str, password: str) -> dict:
