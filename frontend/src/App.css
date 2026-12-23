@@ -1916,6 +1916,16 @@ body{background:var(--bg);color:var(--text);font-family:var(--ui);font-size:14px
 .settings-overlay .settings-screen .modal-footer { flex-shrink: 0; padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
 .settings-overlay .settings-screen .modal-confirm { min-height: 48px; min-width: 120px; }
 .settings-overlay .settings-screen .fm-close { min-width: 44px; min-height: 44px; font-size: 20px; }
+/* on a wide screen (computer, tablet) it is a popup in the middle instead; a phone, either way up, keeps the full screen */
+@media (min-width: 750px) and (min-height: 500px) {
+  .overlay.settings-overlay { align-items: center; justify-content: center; background: rgba(0,0,0,.7); backdrop-filter: blur(2px); }
+  .settings-overlay .settings-screen {
+    width: min(680px, 92vw); height: min(86vh, 860px); overflow: hidden;
+    border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 24px 64px rgba(0,0,0,.7);
+  }
+  .settings-overlay .settings-screen .modal-hdr { padding-right: 12px; }
+  .settings-overlay .settings-screen .modal-body { scrollbar-color: var(--border2) transparent; }
+}
 
 /* ── Chart open: the whole screen is the chart, plus the transport controls ── */
 .sheet-full .app-header,

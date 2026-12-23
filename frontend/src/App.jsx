@@ -1926,7 +1926,7 @@ function DeviceSettings({ ds, canControl, onAudience, isAdmin, setlistName, buil
   const sameLayout = p => ["cols", "rows", "size", "square", "gap", "order"].every(k => p[k] === padLayout[k]);
   const preview = padSlots(Math.max(padLayout.cols * Math.max(padLayout.rows, 1), 1), padLayout);
   return (
-        <div className="overlay settings-overlay">
+        <div className="overlay settings-overlay" onClick={e => { if (e.target === e.currentTarget) closeSettings(); }}>
           <div className="new-sl-modal settings-screen">
             <div className="modal-hdr">
               <span>SETTINGS — THIS DEVICE</span>
