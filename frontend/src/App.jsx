@@ -55,13 +55,14 @@ const DEVICE_ID = getOrCreateDeviceId();
 // below instead. Either way it's required — there's no auto-guess fallback
 // used as the actual label, only as a suggested starting point to edit.
 //
-// Unlike the pair token, this only SEEDS localStorage if it's empty — once
-// set (by either this seed or a rename in the Console drawer), it sticks.
-// Otherwise Android would silently clobber a Console-drawer rename back to
-// its own stored name on every app relaunch.
+// Android passes that name on every launch, so it is only taken when it has
+// CHANGED since the last one (deviceLabelSeed): a new name typed on the
+// connection screen applies, and a rename in the Console drawer still sticks
+// until then.
 const urlDeviceLabel = new URLSearchParams(window.location.search).get("device_label");
-if (urlDeviceLabel && !localStorage.getItem("deviceLabel")) {
+if (urlDeviceLabel && urlDeviceLabel !== localStorage.getItem("deviceLabelSeed")) {
   localStorage.setItem("deviceLabel", urlDeviceLabel);
+  localStorage.setItem("deviceLabelSeed", urlDeviceLabel);
 }
 if (new URL(window.location.href).searchParams.has("device_label")) {
   const url = new URL(window.location.href);
