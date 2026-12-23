@@ -32,7 +32,7 @@ import sequencer
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.13.1"
+APP_VERSION = "1.14.0"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -1050,7 +1050,6 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
 
             is_playing = state.get("is_playing", False)
             position = round(state.get("position", 0.0), 3)
-            peaks = state.get("peaks", [])
             active_region_id = None
             if is_playing:
                 for r in state.get("regions", []):
@@ -1059,7 +1058,7 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
                         break
             await transport({"type": "transport", "reaper_connected": True,
                              "is_playing": is_playing, "position": position,
-                             "peaks": peaks, "region_id": active_region_id,
+                             "region_id": active_region_id,
                              "bridge_version": state.get("bridge_version", 0),
                              "bridge_latest": BRIDGE_VERSION,
                              "qn": state.get("qn"), "bpm": state.get("bpm")})

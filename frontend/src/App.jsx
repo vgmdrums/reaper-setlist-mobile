@@ -726,7 +726,7 @@ function RelinkModal({ setlist, onSave, onClose }) {
   );
 }
 
-function ProjectDrawer({ setlist, onUpdateRpp, onClose, tracks, clickTrackIdx, onClickTrack, autoAdvance, onAutoAdvance, availableMidi, onUpdateMidiDevices }) {
+function ProjectDrawer({ setlist, onUpdateRpp, onClose, autoAdvance, onAutoAdvance, availableMidi, onUpdateMidiDevices }) {
   const [fetching,      setFetching]      = useState(false);
   const [flash,         setFlash]         = useState(false);
 
@@ -768,14 +768,6 @@ function ProjectDrawer({ setlist, onUpdateRpp, onClose, tracks, clickTrackIdx, o
             {setlist?.rppPath && (
               <button className="sd-clear" onClick={() => onUpdateRpp("")}>✕ Clear project link</button>
             )}
-
-            <label className="sd-label" style={{marginTop: 20}}>CLICK TRACK</label>
-            <select className="sd-select" value={clickTrackIdx} onChange={e => onClickTrack(Number(e.target.value))}>
-              <option value={-1}>— None</option>
-              {(tracks || []).map(t => (
-                <option key={t.index} value={t.index}>{t.name || `Track ${t.index + 1}`}</option>
-              ))}
-            </select>
           </div>
 
           {/* ── RIGHT COLUMN ── */}
@@ -870,7 +862,7 @@ function ProjectDrawer({ setlist, onUpdateRpp, onClose, tracks, clickTrackIdx, o
 // Console Drawer — diagnostics and reapy setup
 // ─────────────────────────────────────────────────────────────────────────────
 // ─────────────────────────────────────────────────────────────────────────────
-function ConsoleDrawer({ onClose, onHelp, trackPeaks, clickTrackIdx, tracks }) {
+function ConsoleDrawer({ onClose, onHelp }) {
   const [diagData,    setDiagData]    = useState(null);
   const [diagLoading, setDiagLoading] = useState(false);
   const [configuring, setConfiguring] = useState(false);
@@ -911,30 +903,6 @@ function ConsoleDrawer({ onClose, onHelp, trackPeaks, clickTrackIdx, tracks }) {
         addLog("ok",  "Reaper bridge connected");
         if (data.current_project) addLog("ok",   `Project: ${data.current_project}`);
         addLog("info", `Regions: ${data.region_count}`);
-
-        // Peak / track diagnostics
-        try {
-          const dbg = await fetch(`${API}/debug/bridge`).then(r => r.json());
-          const rawPeaks = dbg.raw_state?.peaks;
-          if (!rawPeaks || rawPeaks.length === 0) {
-            addLog("warn", "No peaks in bridge state — reload genius_bridge.lua in Reaper");
-          } else {
-            addLog("ok",   `Peaks in bridge: ${rawPeaks.length} tracks`);
-            rawPeaks.forEach((p, i) => {
-              const db = p > 0 ? (20 * Math.log10(p)).toFixed(1) : "-∞";
-              addLog("info", `  Track ${i}: ${db} dBFS (amp=${p})`);
-            });
-          }
-        } catch(e) { addLog("warn", `Could not fetch peak debug: ${e.message}`); }
-
-        addLog("sep", "--- Track assignments -------------------------");
-        addLog(clickTrackIdx >= 0 ? "ok" : "warn",
-          `Click track: ${clickTrackIdx >= 0 ? `#${clickTrackIdx} (${tracks[clickTrackIdx]?.name || "?"})` : "NOT ASSIGNED — open setlist settings"}`);
-        if (trackPeaks.length > 0) {
-          addLog("ok", `Frontend receiving peaks: ${trackPeaks.length} tracks`);
-        } else {
-          addLog("warn", "Frontend trackPeaks array is empty (WS not delivering peaks)");
-        }
 
         addLog("sep", "--- All systems go ----------------------------");
         addLog("ok",  "Genius SetList is fully connected to Reaper.");
@@ -1243,38 +1211,17 @@ function SongSearch({ regions, recentNames, onChoose, onClose, title = "FIND A S
 // Uses Web Audio API to capture system audio (requires browser support)
 // ─────────────────────────────────────────────────────────────────────────────
 // dB scale: -50 dBFS (floor) to +12 dBFS (ceiling)
-const CLICK_THRESHOLD = Math.pow(10, -6 / 20);
-
-// The green "now playing" light. With a click track chosen it blinks on each click that track actually plays (so it follows
-// the real tempo, tempo changes and all); otherwise, or if that track goes quiet, it blinks on every quarter note of the project.
 const STAGE_COLLAPSE_KEY = "stageCollapseAll";
 
-function PlayingDot({ playing, beat, clickLevel }) {
-  const [n, setN] = useState(0);
-  const [alive, setAlive] = useState(false);       // a click was heard lately
-  const prevRef = useRef(0), litRef = useRef(false), lastEdge = useRef(0);
-  const hasClick = clickLevel !== undefined;
-  useEffect(() => {
-    const cur = clickLevel || 0;
-    const on = cur > CLICK_THRESHOLD && cur >= prevRef.current;     // rising edge: one click
-    if (on && !litRef.current) { lastEdge.current = Date.now(); setN(x => x + 1); setAlive(true); }
-    litRef.current = on; prevRef.current = cur;
-  }, [clickLevel]);
-  useEffect(() => {
-    if (!playing || !hasClick) { setAlive(false); return undefined; }
-    lastEdge.current = 0;
-    const t = setInterval(() => { if (Date.now() - lastEdge.current > 2500) setAlive(false); }, 500);
-    return () => clearInterval(t);
-  }, [playing, hasClick]);
-  const byClick = playing && hasClick && alive;
-  const haveBeat = playing && beat.bpm > 0 && beat.qn != null;
-  const beatSecs = haveBeat ? Math.min(0.6, (60 / beat.bpm) * 0.9) : 0.5;
-  const key = byClick ? `c${n}` : haveBeat ? `b${Math.floor(beat.qn)}` : (playing ? "loop" : "off");
-  const flashing = byClick || haveBeat;
-  return <span key={key}
-    className={`mstage-live-dot${playing ? (flashing ? " on" : " on loop") : ""}`}
-    style={{ "--beat": `${byClick ? 0.3 : beatSecs}s` }}
-    aria-label={playing ? "Playing" : "Not playing"} />;
+// The green light: it glows and fades slowly while anything is playing (it isn't tied to the tempo or a click). Tapping
+// it goes back to what is playing.
+function PlayingDot({ playing, onClick }) {
+  return (
+    <button type="button" className="mstage-live-btn" onClick={onClick} disabled={!playing}
+      title={playing ? "Go to the song that is playing" : "Not playing"} aria-label={playing ? "Go to the song that is playing" : "Not playing"}>
+      <span className={`mstage-live-dot${playing ? " on" : ""}`} />
+    </button>
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2110,9 +2057,9 @@ function MobileStageView({
   isPlaying, position, stageElapsed, stageTotalTime,
   stageCollapsed, toggleStageCollapsed, getLiveItem, onCollapseAll, onExpandAll,
   setFocusedIndex, setFocusedSCItemId, setFocusedNestedItemId,
-  playItem, clickTrackIdx, trackPeaks, canControl,
+  playItem, directId, canControl,
   tieNames, tieLoops, currentTie, onTieBreak,
-  onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, beat, companionVersion, onSheetViewerChange, settings, vote,
+  onPlayPause, onStop, onNext, onPrev, reaperConnected, wsConnected, sheets: allSheets, sheetPreload, bridgeOutdated, companionVersion, onSheetViewerChange, settings, vote,
 }) {
   const [viewing, setViewing] = useState(null);   // { song, file } while the chart viewer is open
   // Device settings (sheet music, text size, hotkeys) live in the App: the Settings screen and the bottom
@@ -2291,6 +2238,7 @@ function MobileStageView({
   } else if (focusedSCItemId) {
     const found = findNode(setlistItems, focusedSCItemId);
     if (found) { selName = getLiveItem(found.node).name || found.node.name; selContainer = sectionAround(found.node.id); }
+    selPlaying = isPlaying && focusedSCItemId === directId;
   } else if (focusedNestedItemId) {
     // A choice of a key command folder (or a song inside a choice that is a section)
     const found = findNode(setlistItems, focusedNestedItemId);
@@ -2306,6 +2254,21 @@ function MobileStageView({
 
   if (currentTie && currentIndex >= 0 && focusedIndex < 0 && !focusedNestedItemId && !focusedSCItemId) {
     selName = currentTie.name; selContainer = "TIE BREAKER"; selPlaying = isPlaying;
+  }
+
+  // Tapping the light: select what is playing (after looking around) and bring it into view.
+  function showPlaying() {
+    if (directId) {                                             // a soundcheck song, started by itself
+      setFocusedSCItemId(directId); setFocusedIndex(-1); setFocusedNestedItemId(null);
+      revealRow(directId);
+      return;
+    }
+    if (!playingLeaf) return;
+    setFocusedSCItemId(null);
+    if (currentTie) { setFocusedIndex(-1); setFocusedNestedItemId(null); }       // (the tie breaker: no row is selected)
+    else if (currentChildIndex >= 0) { setFocusedNestedItemId(playingLeaf.id); setFocusedIndex(-1); }
+    else { setFocusedIndex(currentIndex); setFocusedNestedItemId(null); }
+    revealRow(playingLeaf.id);
   }
 
   // An open chart follows the song: Next/Prev (stopped, they only move the selection) or
@@ -2482,7 +2445,6 @@ function MobileStageView({
     });
   }
 
-  const clickLevel = clickTrackIdx >= 0 ? trackPeaks[clickTrackIdx] : undefined;
   const setPct = stageTotalTime > 0 ? Math.min(100, (stageElapsed / stageTotalTime) * 100) : 0;
 
   return (
@@ -2596,10 +2558,10 @@ function MobileStageView({
 
       {selName && (
         <div className="mstage-sel">
-          <div className="mstage-sel-lbl">NOW PLAYING{selContainer ? ` · ${selContainer}` : ""}</div>
+          <div className="mstage-sel-lbl">{isPlaying && !selPlaying ? "SELECTED" : "NOW PLAYING"}{selContainer ? ` · ${selContainer}` : ""}</div>
           <div className="mstage-sel-namerow">
-            {/* green and flashing while this song is playing; a quiet grey dot otherwise, so the name never shifts */}
-            <PlayingDot playing={selPlaying} beat={beat} clickLevel={clickLevel} />
+            {/* glows while anything plays (tap: go to it); a quiet grey dot otherwise, so the name never shifts */}
+            <PlayingDot playing={isPlaying} onClick={showPlaying} />
             <div className={`mstage-sel-name${selPlaying ? " playing" : ""}`}>{selName}</div>
           </div>
           {/* Always one row of chips, so the bar (and the song name) never changes size
@@ -2740,9 +2702,7 @@ export default function App() {
   useEffect(() => { if (!isAdmin && mode === "edit") setMode("stage"); }, [isAdmin, mode]);
 
   // ── Tracks / VU meters ─────────────────────────────────────────────────────
-  const [tracks,        setTracks]       = useState([]);
-  const [trackPeaks,    setTrackPeaks]   = useState([]);
-  const [clickTrackIdx, setClickTrackIdx]= useState(-1);
+  const [directId,      setDirectId]     = useState(null);      // a soundcheck song started on its own
 
   // ── MIDI devices (available from bridge) ────────────────────────────────────
   const [midiDevices, setMidiDevices] = useState([]);
@@ -2841,7 +2801,7 @@ export default function App() {
   const bridgeOutdatedSinceRef = useRef(0);     // when it started reporting an old one (0 = it isn't)
   const reaperDownSinceRef = useRef(0);         // when REAPER first looked disconnected (0 = it doesn't)
   // REAPER's position in quarter notes and its tempo — the Now Playing light pulses on each quarter note.
-  const [beat, setBeat] = useState({ qn: null, bpm: 0 });
+
   const ds = useDeviceSettings(sheets);          // per-device settings + the Settings screen (shared by Stage and Edit)
   const sheetsEnabled = ds.sheetPrefs.enabled;
   const [sheetFull, setSheetFull] = useState(false);   // a chart is open: it gets the whole screen but the transport bar
@@ -2932,7 +2892,6 @@ export default function App() {
       }
       if (m.is_playing !== undefined) { reaperIsPlayingRef.current = m.is_playing; setIsPlaying(m.is_playing); }
       if (m.position   !== undefined) setPosition(m.position);
-      if (m.peaks      !== undefined) setTrackPeaks(m.peaks);
       if (m.bridge_latest !== undefined && m.bridge_version) {
         // "restart the bridge" shows only once an old version has been reported steadily for a few seconds,
         // with no up-to-date report in between.
@@ -2944,7 +2903,6 @@ export default function App() {
           if (nowT - bridgeOutdatedSinceRef.current >= 4000 && nowT - bridgeCurrentAtRef.current >= 10000) setBridgeOutdated(true);
         }
       }
-      if (m.bpm !== undefined) setBeat(prev => (prev.qn === m.qn && prev.bpm === m.bpm) ? prev : { qn: m.qn, bpm: m.bpm });
       // REAPER is playing a song this page didn't start (the app was just opened or reloaded mid-show): find it
       // in the setlist by the active region, so the Now Playing / Up Next boxes and the list follow it.
       if (m.type === "transport" && m.is_playing && m.region_id && currentIndexRef.current < 0) {
@@ -2953,6 +2911,7 @@ export default function App() {
       }
       // Sync playback selection from another client (e.g. mobile)
       if (m.type === "playback_state") lastPlaybackRef.current = m.item_id ? m : null;
+      if (m.type === "playback_state" && m.item_id) setDirectId(null);
       if (m.type === "playback_state") setCurrentTie(m.item_id && m.tie != null ? { i: m.tie, name: m.tie_name || "Tie breaker" } : null);
       if (m.type === "tiebreaker_changed") fetchTie();
       if (m.type === "playback_state" && m.ended) setCurrentIndex(-1);      // the set is over
@@ -3038,7 +2997,6 @@ export default function App() {
       setActiveProjIdx(idx);
       activeProjIdxRef.current = idx;
       fetchRegions(idx);
-      fetchTracks();
     } catch(e) { console.error(e); }
   }
 
@@ -3070,13 +3028,6 @@ export default function App() {
     if (!changed) return;
     setAllSetlists(updated);
     saveAllSetlistsToDisk(updated);
-  }
-
-  async function fetchTracks() {
-    try {
-      const d = await fetch(`${API}/tracks`).then(r => r.json());
-      setTracks(d || []);
-    } catch(e) { setTracks([]); }
   }
 
   // Keep refs up to date so WS closure can call them
@@ -3367,6 +3318,7 @@ export default function App() {
     if (!targetItem) return;
     const live = getLiveItem(targetItem);
     setCurrentTie(null);
+    setDirectId(null);
     setCurrentIndex(index);
     setCurrentChildIndex(childIndex);
     setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
@@ -3412,6 +3364,7 @@ export default function App() {
     const song = tieSongs[at];
     if (!canControl || !song) return;
     setCurrentTie({ i: at, name: song.name });
+    setDirectId(null);
     setCurrentIndex(index);
     setCurrentChildIndex(childIndex);
     setCurrentSubIndex(childIndex >= 0 ? subIndex : 0);
@@ -3451,6 +3404,7 @@ export default function App() {
 
   async function playDirect(item) {
     if (!canControl) return;
+    setDirectId(item.id);
     const live = getLiveItem(item);
     try {
       await fetch(`${API}/play`, {
@@ -4142,7 +4096,6 @@ export default function App() {
   // Load saved settings when setlist changes; collapse all stage containers by default
   useEffect(() => {
     if (activeSetlist) {
-      setClickTrackIdx(activeSetlist.clickTrackIdx ?? -1);
       setAutoAdvance(activeSetlist.autoAdvance ?? true);
       let last = "collapsed";
       try { last = localStorage.getItem(STAGE_COLLAPSE_KEY) || "collapsed"; } catch { /* private mode */ }
@@ -4158,11 +4111,6 @@ export default function App() {
   function handleAutoAdvance(val) {
     setAutoAdvance(val);
     const next = allSetlists.map(s => s.id === activeSetlistId ? {...s, autoAdvance: val} : s);
-    setAllSetlists(next); saveAllSetlistsToDisk(next);
-  }
-  function handleClickTrack(idx) {
-    setClickTrackIdx(idx);
-    const next = allSetlists.map(s => s.id === activeSetlistId ? {...s, clickTrackIdx: idx} : s);
     setAllSetlists(next); saveAllSetlistsToDisk(next);
   }
   // Derived: are all containers collapsed? (used for single-toggle button)
@@ -4812,14 +4760,13 @@ export default function App() {
           stageCollapsed={stageCollapsed} toggleStageCollapsed={toggleStageCollapsed} getLiveItem={getLiveItem}
           onCollapseAll={collapseAllStage} onExpandAll={expandAllStage}
           setFocusedIndex={setFocusedIndex} setFocusedSCItemId={setFocusedSCItemId} setFocusedNestedItemId={setFocusedNestedItemId}
-          playItem={playItem} clickTrackIdx={clickTrackIdx} trackPeaks={trackPeaks}
+          playItem={playItem} directId={directId}
           canControl={canControl}
           tieNames={tieNames} tieLoops={tieLoops} currentTie={currentTie} onTieBreak={playTieBreak}
           onPlayPause={handleTransportPlayPause} onStop={stopPlayback} onNext={() => stepSong(1)} onPrev={() => stepSong(-1)}
           reaperConnected={reaperConnected} wsConnected={wsConnected} sheets={sheets}
           sheetPreload={sheetPreload}
           bridgeOutdated={bridgeOutdated}
-          beat={beat}
           settings={ds}
           onSheetViewerChange={setSheetFull}
           companionVersion={companionVersion}
@@ -4956,9 +4903,6 @@ export default function App() {
         <ProjectDrawer setlist={activeSetlist}
           onUpdateRpp={updateRpp}
           onClose={() => setShowProject(false)}
-          tracks={tracks}
-          clickTrackIdx={clickTrackIdx}
-          onClickTrack={handleClickTrack}
           autoAdvance={autoAdvance} onAutoAdvance={handleAutoAdvance}
           availableMidi={midiDevices}
           onUpdateMidiDevices={handleUpdateSetlistMidi} />
@@ -4966,9 +4910,7 @@ export default function App() {
 
       {showConsole && (
         <ConsoleDrawer onClose={() => setShowConsole(false)}
-          onHelp={() => { setShowConsole(false); fetchInstructions(); }}
-          trackPeaks={trackPeaks} clickTrackIdx={clickTrackIdx}
-          tracks={tracks} />
+          onHelp={() => { setShowConsole(false); fetchInstructions(); }} />
       )}
 
       {showDrawer && (
