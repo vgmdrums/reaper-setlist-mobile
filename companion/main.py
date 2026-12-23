@@ -28,11 +28,12 @@ import audience
 import announcer
 import video_window
 import sequencer
+import setlist_mail
 
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.15.0"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -1091,6 +1092,36 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
         manager.disconnect(websocket)
         _ws_sessions.pop(session_id, None)   # commands still in flight from this connection are now void
 
+# ── emailing the setlist (plain "def": signing in to Gmail takes a moment and must not hold up the live loop) ──
+class MailAccount(BaseModel):
+    sender: str = Field(max_length=200); password: str = Field(max_length=200)
+
+class SetlistEmail(BaseModel):
+    to: str = Field(max_length=2000); subject: str = Field(max_length=300)
+    html: str = Field(max_length=300_000); text: str = Field(max_length=100_000)
+
+def _mail(what):
+    try:
+        return what()
+    except setlist_mail.MailError as e:
+        raise HTTPException(400, str(e))
+
+@api.get("/setlist-mail", dependencies=[Depends(require_admin)])
+def mail_status():
+    return setlist_mail.status()
+
+@api.put("/setlist-mail/account", dependencies=[Depends(require_admin)])
+def mail_account(req: MailAccount):
+    return _mail(lambda: setlist_mail.set_account(req.sender, req.password))
+
+@api.delete("/setlist-mail/account", dependencies=[Depends(require_admin)])
+def mail_forget():
+    return _mail(setlist_mail.forget_account)
+
+@api.post("/setlist-mail/send", dependencies=[Depends(require_admin)])
+def mail_send(req: SetlistEmail):
+    return {"sent": _mail(lambda: setlist_mail.send(req.to, req.subject, req.html, req.text))}
+
 app.include_router(api)
 audience.register(app, _valid_token)
 
@@ -1178,7 +1209,7 @@ API_ROUTES = {"audience", "overlay", "audience-panel", "health", "projects", "re
               "play-selected", "results-winner", "link-current-project", "current-project-path", "recent-projects",
               "install-bridge", "tracks", "tts", "open-reaper", "setlists", "debug", "ws", "clients",
               "manifest.json", "icons", "sw.js", "midi-devices", "midi-reset", "midi",
-              "instructions", "config-status"}
+              "instructions", "config-status", "setlist-mail"}
 
 class _HashedAssets(StaticFiles):
     """Everything under /static is named after its content (main.<hash>.js), so

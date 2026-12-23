@@ -14,6 +14,7 @@ import {
   MAX_NEST, findNode, updateNode, removeNode, insertNode, insertAfter, isInside, canNest, canAddSection,
   playOrder, sequence, targetOf, itemsOf, sections, mapSections, moveNode, dropSpot, isBranch, findRegion, withRegion, syncRegions,
 } from "./setlistTree";
+import { buildSetlistEmail } from "./setlistEmail";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Pairing token — the Android WebView navigates here as .../?token=<token>
@@ -145,6 +146,21 @@ async function saveAllSetlistsToDisk(lists) {
 }
 function makeNewSetlist(name = "New Setlist", rppPath = "") {
   return { id: uid(), name, rppPath, items: [], midiDevices: [], createdAt: Date.now() };
+}
+
+// A copy of a setlist with everything in it. Every song and section gets an id of its own: votes look songs up by id
+// across all setlists, so a copy must not share them with the original.
+function copySetlist(source, name, rppPath) {
+  const renumber = nodes => (nodes || []).map(n => ({ ...n, id: uid(), ...(n.children ? { children: renumber(n.children) } : {}) }));
+  const { lastUsed, ...rest } = JSON.parse(JSON.stringify(source));
+  return { ...rest, id: uid(), name, rppPath, items: renumber(rest.items), createdAt: Date.now() };
+}
+
+function copyName(name, lists) {
+  const taken = new Set(lists.map(s => s.name));
+  let next = `${name} copy`;
+  for (let n = 2; taken.has(next); n++) next = `${name} copy ${n}`;
+  return next;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -578,7 +594,7 @@ function SetlistRow({ item, index, displayIndex, isCurrent, isPlaying, editMode,
 // ─────────────────────────────────────────────────────────────────────────────
 // File Menu
 // ─────────────────────────────────────────────────────────────────────────────
-function FileMenu({ setlists, activeId, onNew, onLoad, onRename, onDelete, onRelink, onClose }) {
+function FileMenu({ setlists, activeId, onNew, onDuplicate, onLoad, onRename, onDelete, onRelink, onClose }) {
   const [renaming, setRenaming] = useState(null);
   const [renameVal, setRenameVal] = useState("");
   const sorted = [...setlists].sort((a,b) => (b.lastUsed || b.createdAt||0) - (a.lastUsed || a.createdAt||0));
@@ -594,7 +610,7 @@ function FileMenu({ setlists, activeId, onNew, onLoad, onRename, onDelete, onRel
           <button className="fm-close" onClick={onClose}>✕</button>
         </div>
         <div className="fm-new-row">
-          <button className="fm-new-btn" onClick={onNew}>+ NEW SETLIST</button>
+          <button className="fm-new-btn" onClick={() => onNew()}>+ NEW SETLIST</button>
         </div>
         <div className="fm-list">
           {sorted.length === 0 && <div className="fm-empty">No setlists yet — create one!</div>}
@@ -616,6 +632,7 @@ function FileMenu({ setlists, activeId, onNew, onLoad, onRename, onDelete, onRel
                 </div>
                 <div className="fm-row-actions">
                   <button className="fm-btn" onClick={e => startRename(sl,e)} title="Rename">✎</button>
+                  <button className="fm-btn" onClick={e => { e.stopPropagation(); onDuplicate(sl.id); }} title="Duplicate" aria-label={`Duplicate ${sl.name}`}>⧉</button>
                   <button className="fm-btn" onClick={e => { e.stopPropagation(); onRelink(sl); }} title="Change the linked REAPER project">🔗</button>
                   <button className="fm-btn danger" onClick={e => { e.stopPropagation(); onDelete(sl.id); }} title="Delete">✕</button>
                 </div>
@@ -1847,7 +1864,59 @@ function AnnounceEditor({ name, entry, prefix, onSaved, onClose }) {
   );
 }
 
-function DeviceSettings({ ds, canControl, onAudience, isAdmin }) {
+// Settings → Send setlist. The PC sends it (setlist_mail.py); the account it sends from is set up here once.
+function SetlistMailSettings({ name, build }) {
+  const [cfg, setCfg] = useState(null);
+  const [to, setTo] = useState("");
+  const [account, setAccount] = useState(null);          // the sign-in form, while it is open
+  const [msg, setMsg] = useState({ text: "", bad: false });
+  const [busy, setBusy] = useState(false);
+  const show = c => { setCfg(c); setTo(c.to); setAccount(c.ready ? null : { sender: c.sender || c.to, password: "" }); };
+  const call = (path, method, body) => fetch(`${API}/setlist-mail${path}`, { method, headers: jsonHeaders, body: body && JSON.stringify(body) })
+    .then(r => r.json().catch(() => ({})).then(d => (r.ok ? d
+      : Promise.reject(r.status === 401 || r.status === 403 ? "Only the admin device can do that." : d.detail || "The PC app did not answer."))));
+  const run = (what, done) => {
+    setBusy(true); setMsg({ text: "", bad: false });
+    what().then(done).catch(e => setMsg({ text: typeof e === "string" ? e : "The PC app did not answer.", bad: true })).finally(() => setBusy(false));
+  };
+  useEffect(() => { run(() => call("", "GET"), show); }, []);
+  const note = msg.text && <p className="sd-hint" role="status" style={msg.bad ? { color: "#ff6b6b" } : { color: "var(--green)" }}>{msg.text}</p>;
+  if (!cfg) return note || <p className="sd-hint">Loading…</p>;
+  const send = () => run(() => call("/send", "POST", { to, ...build() }), d => setMsg({ text: `Sent to ${d.sent.join(", ")}`, bad: false }));
+  return (<div className="ann-block">
+    <div className="ann-row"><span>Send to</span>
+      <input type="email" multiple className="ann-input" value={to} spellCheck={false} autoCapitalize="none"
+        aria-label="Email the setlist to" onChange={e => setTo(e.target.value)} /></div>
+    <div className="ann-actions">
+      <button className="aud-open-btn" disabled={busy || !cfg.ready || !name || !to.trim()} onClick={send}>
+        {busy ? "Working…" : name ? `Email “${name}”` : "No setlist open"}</button>
+    </div>
+    {note}
+    {account ? (<>
+      <p className="sd-hint">To send, this PC signs in to a Gmail account with an app password: in that Google account,
+        open Security, then 2-Step Verification, then App passwords. The password is kept on this PC only.</p>
+      <div className="ann-row"><span>Send from</span>
+        <input type="email" className="ann-input" value={account.sender} spellCheck={false} autoCapitalize="none"
+          aria-label="Gmail address to send from" onChange={e => setAccount({ ...account, sender: e.target.value })} /></div>
+      <div className="ann-row"><span>App password</span>
+        <input type="password" className="ann-input" value={account.password} autoComplete="new-password"
+          aria-label="Gmail app password" onChange={e => setAccount({ ...account, password: e.target.value })} /></div>
+      <div className="ann-actions">
+        <button className="aud-open-btn" disabled={busy || !account.sender.trim() || !account.password.trim()}
+          onClick={() => run(() => call("/account", "PUT", account), c => { setCfg(c); setAccount(null); setMsg({ text: "Signed in. Ready to send.", bad: false }); })}>
+          Sign in and save</button>
+        {cfg.ready && <button className="aud-open-btn" onClick={() => setAccount(null)}>Cancel</button>}
+      </div>
+    </>) : (
+      <><p className="sd-hint">Sends from {cfg.sender}.</p>
+      <div className="ann-actions">
+        <button className="aud-open-btn" onClick={() => setAccount({ sender: cfg.sender, password: "" })}>Change account</button>
+      </div></>
+    )}
+  </div>);
+}
+
+function DeviceSettings({ ds, canControl, onAudience, isAdmin, setlistName, buildEmail }) {
   const { showSettings, closeSettings, sheetPrefs, updateSheetPrefs, listZoom, setListZoom, hotkeys, listeningFor, setListeningFor,
           typeOptions: sheetTypeOptions, canFullscreen, fullscreen, toggleFullscreen, clearHotkey,
           padLayout, setPadLayout, savedPads, savePad, deletePad } = ds;
@@ -1869,6 +1938,8 @@ function DeviceSettings({ ds, canControl, onAudience, isAdmin }) {
               <p className="sd-hint">Chat, emojis and photos from your Discord channel, shown over your video in OBS.</p>
               </>)}
               {isAdmin && (<>
+              <div className="settings-section-title">SEND SETLIST</div>
+              <SetlistMailSettings name={setlistName} build={buildEmail} />
               <div className="settings-section-title">ANNOUNCER</div>
               <AnnouncerSettings />
               <div className="settings-section-title">VOICE FILE</div>
@@ -3907,7 +3978,14 @@ export default function App() {
   }
 
   // ── Setlist file management ─────────────────────────────────────────────────
-  async function newSetlist() {
+  // Start From in the New Setlist dialog: "" is an empty setlist, else the one to copy (its name and project follow).
+  function startFrom(draft, id) {
+    const source = allSetlists.find(s => s.id === id);
+    const name = source ? copyName(source.name, allSetlists) : draft.emptyName;
+    return { ...draft, copyFrom: source ? id : "", name, rppPath: (source && source.rppPath) || draft.emptyRpp, error: "" };
+  }
+
+  async function newSetlist(copyFrom = "") {
     let defaultRpp = "";
     try {
       const d = await fetch(`${API}/current-project-path`).then(r => r.json());
@@ -3917,7 +3995,7 @@ export default function App() {
     const defaultName = defaultRpp
       ? rppName(defaultRpp)
       : `Setlist ${allSetlists.length + 1}`;
-    setNewSetlistDraft({ name: defaultName, rppPath: defaultRpp, error: "" });
+    setNewSetlistDraft(startFrom({ emptyName: defaultName, emptyRpp: defaultRpp }, copyFrom));
     setShowNewSetlist(true);
     setShowFileMenu(false);
   }
@@ -3929,7 +4007,9 @@ export default function App() {
     if (!newSetlistDraft.rppPath.trim()) {
       setNewSetlistDraft(d => ({ ...d, error: "A Reaper project (.rpp) is required." })); return;
     }
-    const sl = makeNewSetlist(newSetlistDraft.name.trim(), newSetlistDraft.rppPath.trim());
+    const source = allSetlists.find(s => s.id === newSetlistDraft.copyFrom);
+    const sl = source ? copySetlist(source, newSetlistDraft.name.trim(), newSetlistDraft.rppPath.trim())
+      : makeNewSetlist(newSetlistDraft.name.trim(), newSetlistDraft.rppPath.trim());
     const next = [...allSetlists, sl];
     setAllSetlists(next);
     saveAllSetlistsToDisk(next);
@@ -4564,7 +4644,6 @@ export default function App() {
           {activeSetlist && (
             <button className="hdr-btn" onClick={() => setShowProject(true)} title="Project settings">⚙</button>
           )}
-          <button className="hdr-btn" onClick={fetchInstructions} title="Help / Setup Instructions" style={{fontFamily:"var(--mono)",fontWeight:700}}>?</button>
           <button className="hdr-btn" onClick={() => setShowConsole(true)} title="Console / Diagnostics">⌨</button>
         </div>
         )}
@@ -4870,7 +4949,8 @@ export default function App() {
         </span>
         <button className="mstage-settings-btn" onClick={() => ds.setShowSettings(true)} title="Settings">⚙</button>
       </div>
-      <DeviceSettings ds={ds} canControl={canControl} isAdmin={isAdmin} onAudience={isAdmin ? () => setShowAudience(true) : undefined} />
+      <DeviceSettings ds={ds} canControl={canControl} isAdmin={isAdmin} onAudience={isAdmin ? () => setShowAudience(true) : undefined}
+        setlistName={activeSetlist?.name || ""} buildEmail={() => buildSetlistEmail(activeSetlist?.name || "Setlist", setlistItems, getLiveItem)} />
       {voteItem && (
         <VoteEditor item={voteItem} songNames={[...new Set(regions.map(r => r.name))]}
           onSave={saveVote} onRemove={() => saveVote(null)} onClose={() => setVoteItem(null)} />
@@ -4889,7 +4969,7 @@ export default function App() {
       {/* ── Overlays ── */}
       {showFileMenu && (
         <FileMenu setlists={allSetlists} activeId={activeSetlistId}
-          onNew={newSetlist} onLoad={loadSetlist}
+          onNew={newSetlist} onDuplicate={newSetlist} onLoad={loadSetlist}
           onRename={(id, name) => {
             const next = allSetlists.map(s => s.id === id ? {...s, name} : s);
             setAllSetlists(next); saveAllSetlistsToDisk(next);
@@ -4976,10 +5056,18 @@ export default function App() {
         <div className="overlay" onClick={() => setShowNewSetlist(false)}>
           <div className="new-sl-modal" onClick={e => e.stopPropagation()}>
             <div className="modal-hdr">
-              <span>NEW SETLIST</span>
+              <span>{newSetlistDraft.copyFrom ? "DUPLICATE SETLIST" : "NEW SETLIST"}</span>
               <button className="fm-close" onClick={() => setShowNewSetlist(false)}>✕</button>
             </div>
             <div className="modal-body">
+              {allSetlists.length > 0 && (<>
+                <label className="modal-label">START FROM</label>
+                <select className="sd-select" aria-label="Start from" value={newSetlistDraft.copyFrom}
+                  onChange={e => setNewSetlistDraft(d => startFrom(d, e.target.value))}>
+                  <option value="">An empty setlist</option>
+                  {allSetlists.map(s => <option key={s.id} value={s.id}>A copy of {s.name}</option>)}
+                </select>
+              </>)}
               <label className="modal-label">SETLIST NAME</label>
               <input
                 autoFocus
@@ -5010,7 +5098,7 @@ export default function App() {
             </div>
             <div className="modal-footer">
               <button className="modal-cancel" onClick={() => setShowNewSetlist(false)}>CANCEL</button>
-              <button className="modal-confirm" onClick={confirmNewSetlist}>CREATE SETLIST</button>
+              <button className="modal-confirm" onClick={confirmNewSetlist}>{newSetlistDraft.copyFrom ? "DUPLICATE SETLIST" : "CREATE SETLIST"}</button>
             </div>
           </div>
         </div>
