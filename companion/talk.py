@@ -81,6 +81,7 @@ class Talk:
         self.chan = ""
         self.queue = []
         self.cv = threading.Condition()
+        self.wake = threading.Event()       # set when the push connection has something for the channel
         self.error = ""
         self.spoken = 0
         self.timing = ""                    # how long the last line took, step by step (shown in the controls)
@@ -95,7 +96,8 @@ class Talk:
 
     def _poll(self):
         while True:
-            time.sleep(1.2)
+            self.wake.wait(1.2)
+            self.wake.clear()
             try:
                 c, token = self.cfg(), self.hub.cfg["token"]
                 if not (c["enabled"] and c["channel_id"] and token):
@@ -104,8 +106,7 @@ class Talk:
                 announcer.warm_voice(c["voice"], c["rate"])
                 if c["channel_id"] != self.chan:
                     self.chan, self.last = c["channel_id"], None
-                path = f"/channels/{c['channel_id']}/messages?limit=20" + (f"&after={self.last}" if self.last else "")
-                batch = self.discord(token, path)
+                batch = self._new_messages(c["channel_id"], token)
                 if self.last is None:       # first look: remember where the channel is up to
                     self.last = max((m["id"] for m in batch), key=int, default="0")
                     self.error = ""
@@ -124,6 +125,13 @@ class Talk:
             except Exception as e:
                 self.error = str(e)
                 time.sleep(5)
+
+    def _new_messages(self, channel: str, token: str) -> list:
+        """What may be new in the channel. With the push connection up this asks Discord nothing."""
+        if self.hub.gateway.live:
+            batch = self.hub.channel_messages(channel)[0]
+            return [m for m in batch if self.last is None or int(m["id"]) > int(self.last)]
+        return self.discord(token, f"/channels/{channel}/messages?limit=20" + (f"&after={self.last}" if self.last else ""))
 
     def _show(self, act: str, **extra):
         if self.cfg().get("character"):

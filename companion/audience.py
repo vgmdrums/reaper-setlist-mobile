@@ -14,7 +14,7 @@ The only thing ever posted to Discord is a vote (votes.py): a numbered list of s
 typing a number. Nobody's messages are changed or deleted, except by "Delete all messages" in the controls: "Remove"
 and "Block" only concern what goes on screen, and a message deleted in Discord leaves the screen too.
 """
-import hashlib, io, json, math, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import gzip, hashlib, io, json, math, os, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -24,12 +24,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
+import discord_gateway
 import pairing
 import talk
 import video_window
 import votes
 
 API = "https://discord.com/api/v10"
+GATEWAY = None                      # Discord's push connection; None: the real one, when API is the real one too
 AGENT = "DiscordBot (setlist-audience-screen, 1.0)"
 UI_DIR = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "audience_ui")
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
@@ -132,10 +134,14 @@ def clean_reminders(raw) -> list:
 def discord(token: str, path: str, body: Optional[dict] = None, method: Optional[str] = None):
     req = urllib.request.Request(
         API + path, method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"Authorization": f"Bot {token}", "User-Agent": AGENT, "Content-Type": "application/json"})
+        headers={"Authorization": f"Bot {token}", "User-Agent": AGENT, "Content-Type": "application/json",
+                 "Accept-Encoding": "gzip"})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            return json.loads(r.read() or b"null")
+            raw = r.read()
+            if r.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+            return json.loads(raw or b"null")
     except urllib.error.HTTPError as e:
         try:
             data = json.loads(e.read())
@@ -185,6 +191,7 @@ class Audience:
         self.rem_error = ""
         self.primed = False                 # has the channel's history been read once?
         self.wake = threading.Event()
+        self.gateway = discord_gateway.Gateway(self.gateway_url, lambda: self.cfg["token"], self.followed, self.on_push)
         self.downloads = ThreadPoolExecutor(max_workers=3)
 
     # ── settings on this PC ──────────────────────────────────────────────────
@@ -234,6 +241,35 @@ class Audience:
         if c["qr_mode"] == "channel" and c["guild_id"] and c["channel_id"]:
             return f"https://discord.com/channels/{c['guild_id']}/{c['channel_id']}"
         return c["join_url"]
+
+    # ── Discord's push connection (discord_gateway.py) ───────────────────────
+    @staticmethod
+    def gateway_url() -> str:
+        if GATEWAY is not None:
+            return GATEWAY
+        return "wss://gateway.discord.gg" if API.startswith("https://discord.com/") else ""
+
+    def followed(self) -> set:
+        c = self.cfg
+        voice = c["talk"]["channel_id"] if c["talk"]["enabled"] else ""
+        return {i for i in (c["channel_id"], voice) if i}
+
+    def on_push(self, channel: str):
+        if channel == self.cfg["channel_id"]:
+            self.wake.set()
+        if channel == self.cfg["talk"]["channel_id"]:
+            self.talk.wake.set()
+
+    def channel_messages(self, channel: str) -> tuple:
+        """(the newest messages, newest first; the id they are complete from). From the push connection's copy when
+        it can be relied on, else asked for."""
+        known = self.gateway.read(channel)
+        if known:
+            return known
+        self.gateway.expect(channel)
+        batch = discord(self.cfg["token"], f"/channels/{channel}/messages?limit=50")
+        self.gateway.fill(channel, batch, 50)
+        return batch, min((int(m["id"]) for m in batch), default=0) if len(batch) == 50 else 0
 
     def is_open(self) -> bool:
         return self.cfg["open_until"] > time.time()
@@ -602,13 +638,12 @@ class Audience:
     def poll_once(self):
         self.refresh_emojis()
         channel = self.cfg["channel_id"]
-        batch = discord(self.cfg["token"], f"/channels/{channel}/messages?limit=50")
+        batch, floor = self.channel_messages(channel)
         if channel != self.cfg["channel_id"]:
             return                                           # the channel was changed while we were asking
         present = {m["id"] for m in batch}
         # deleted in Discord: gone from the stretch of the channel this batch covers
-        oldest = min((int(i) for i in present), default=0) if len(batch) == 50 else 0
-        for mid in [mid for mid in self.seen if mid not in present and int(mid) >= oldest]:
+        for mid in [mid for mid in self.seen if mid not in present and int(mid) >= floor]:
             self.seen.pop(mid, None)
             self.drop([k for k, it in list(self.items.items()) if it["msg"] == mid])
         for message in sorted(batch, key=lambda m: int(m["id"])):
@@ -633,7 +668,8 @@ class Audience:
             self.status, self.message = "error", "Messages arrive empty: turn on Message Content Intent for the bot."
         else:
             self.status = "ok"
-            self.message = f"Connected to #{self.cfg['channel_name']} in {self.cfg['guild_name']}"
+            self.message = (f"Connected to #{self.cfg['channel_name']} in {self.cfg['guild_name']}"
+                            + (" (live updates)" if self.gateway.live else ""))
 
     def clear_screen(self):
         with self.lock:
@@ -708,7 +744,8 @@ class Audience:
             except Exception as e:                           # never let the reader thread die mid-show
                 self.status, self.message = "error", f"unexpected: {e}"
                 delay = 4.0
-            self.wake.wait(delay)
+            if self.wake.wait(delay):
+                time.sleep(.2)                       # a burst of reactions is taken in one go
             self.wake.clear()
 
     def reset(self):
@@ -717,6 +754,7 @@ class Audience:
             self.emojis, self.emojis_at = set(), 0.0
             self.guild, self.mods, self.reacted = None, {}, {}
             self.votes.clear()
+            self.gateway.forget()
             self.primed = False
             self.emit({"type": "clear"})
         self.wake.set()
@@ -901,7 +939,8 @@ def register(app, valid_token):
         data = hub.media.get(key)
         if not data:
             raise HTTPException(404)
-        return Response(data[0], media_type=data[1], headers={"X-Content-Type-Options": "nosniff"})
+        # no-store: OBS's browser keeps no copy of fans' pictures on the disk
+        return Response(data[0], media_type=data[1], headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
     @local.get("/overlay/qr.svg")
     def overlay_qr():
@@ -1224,3 +1263,4 @@ def register(app, valid_token):
     app.include_router(control)
     threading.Thread(target=hub.poll_forever, daemon=True).start()
     hub.talk.start()
+    hub.gateway.start()

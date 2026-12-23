@@ -16,3 +16,4 @@ android/local.properties
 .vscode/
 *.log
 companion/adb/
+companion/google_client.json

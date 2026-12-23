@@ -1866,14 +1866,14 @@ function AnnounceEditor({ name, entry, prefix, onSaved, onClose }) {
   );
 }
 
-// Settings → Send setlist. The PC sends it (setlist_mail.py); the account it sends from is set up here once.
+// Settings → Send setlist. The PC sends it (setlist_mail.py), from a Google account linked once on that PC.
 function SetlistMailSettings({ name, build }) {
   const [cfg, setCfg] = useState(null);
   const [to, setTo] = useState("");
-  const [account, setAccount] = useState(null);          // the sign-in form, while it is open
+  const [waiting, setWaiting] = useState(false);         // Google's page is open on the PC
   const [msg, setMsg] = useState({ text: "", bad: false });
   const [busy, setBusy] = useState(false);
-  const show = c => { setCfg(c); setTo(c.to); setAccount(c.ready ? null : { sender: c.sender || c.to, password: "" }); };
+  const show = c => { setCfg(c); setTo(c.to); };
   const call = (path, method, body) => fetch(`${API}/setlist-mail${path}`, { method, headers: jsonHeaders, body: body && JSON.stringify(body) })
     .then(r => r.json().catch(() => ({})).then(d => (r.ok ? d
       : Promise.reject(r.status === 401 || r.status === 403 ? "Only the admin device can do that." : d.detail || "The PC app did not answer."))));
@@ -1882,6 +1882,17 @@ function SetlistMailSettings({ name, build }) {
     what().then(done).catch(e => setMsg({ text: typeof e === "string" ? e : "The PC app did not answer.", bad: true })).finally(() => setBusy(false));
   };
   useEffect(() => { run(() => call("", "GET"), show); }, []);
+  useEffect(() => {                                       // until the sign-in on the PC is finished (10 minutes at most)
+    if (!waiting) return;
+    const before = cfg && cfg.linked && cfg.sender, stop = Date.now() + 600000;
+    const timer = setInterval(() => {
+      if (Date.now() > stop) { setWaiting(false); return; }
+      call("", "GET").then(c => {
+        if (c.linked && c.sender !== before) { setCfg(c); setWaiting(false); setMsg({ text: "Signed in. Ready to send.", bad: false }); }
+      }).catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [waiting]);
   const note = msg.text && <p className="sd-hint" role="status" style={msg.bad ? { color: "#ff6b6b" } : { color: "var(--green)" }}>{msg.text}</p>;
   if (!cfg) return note || <p className="sd-hint">Loading…</p>;
   const send = () => run(() => call("/send", "POST", { to, ...build() }), d => setMsg({ text: `Sent to ${d.sent.join(", ")}`, bad: false }));
@@ -1894,29 +1905,18 @@ function SetlistMailSettings({ name, build }) {
         {busy ? "Working…" : name ? `Email “${name}”` : "No setlist open"}</button>
     </div>
     {note}
-    {account ? (<>
-      <p className="sd-hint">To send, this PC signs in to a Gmail account with an app password: in that Google account,
-        open Security, then 2-Step Verification, then App passwords. The password is kept on this PC only.</p>
-      <p className="sd-hint">Or type nothing: put <b>email-login.json</b> in this PC's Downloads folder or Google Drive,
-        then close Settings and open it again.</p>
-      <div className="ann-row"><span>Send from</span>
-        <input type="email" className="ann-input" value={account.sender} spellCheck={false} autoCapitalize="none"
-          aria-label="Gmail address to send from" onChange={e => setAccount({ ...account, sender: e.target.value })} /></div>
-      <div className="ann-row"><span>App password</span>
-        <input type="password" className="ann-input" value={account.password} autoComplete="new-password"
-          aria-label="Gmail app password" onChange={e => setAccount({ ...account, password: e.target.value })} /></div>
+    {cfg.ready && <p className="sd-hint">Sends from {cfg.sender}.</p>}
+    {cfg.google ? (<>
       <div className="ann-actions">
-        <button className="aud-open-btn" disabled={busy || !account.sender.trim() || !account.password.trim()}
-          onClick={() => run(() => call("/account", "PUT", account), c => { setCfg(c); setAccount(null); setMsg({ text: "Signed in. Ready to send.", bad: false }); })}>
-          Sign in and save</button>
-        {cfg.ready && <button className="aud-open-btn" onClick={() => setAccount(null)}>Cancel</button>}
+        <button className="aud-open-btn" disabled={busy}
+          onClick={() => run(() => call("/google", "POST"), () => setWaiting(true))}>
+          {cfg.linked ? "Use another Google account" : "Sign in with Google"}</button>
+        {cfg.linked && <button className="aud-open-btn" disabled={busy}
+          onClick={() => { setWaiting(false); run(() => call("/google", "DELETE"), show); }}>Sign out</button>}
       </div>
-    </>) : (
-      <><p className="sd-hint">Sends from {cfg.sender}.</p>
-      <div className="ann-actions">
-        <button className="aud-open-btn" onClick={() => setAccount({ sender: cfg.sender, password: "" })}>Change account</button>
-      </div></>
-    )}
+      {waiting && <p className="sd-hint" role="status">A Google page has opened on the computer running the app.
+        Choose the account there and allow it to send email.</p>}
+    </>) : !cfg.ready && <p className="sd-hint">Google sign-in is not set up in this version yet.</p>}
   </div>);
 }
 

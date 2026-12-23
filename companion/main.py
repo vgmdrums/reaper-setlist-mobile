@@ -13,12 +13,12 @@ SETUP (one time, in REAPER):
   Optionally: Actions > Add to startup actions
 """
 
-import sys, os, threading, time, json, asyncio, uvicorn, uuid, secrets, subprocess
+import sys, os, threading, time, json, asyncio, uvicorn, uuid, secrets, subprocess, html, webbrowser
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, APIRouter, Depends, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from typing import Dict, List, Optional
 
@@ -33,7 +33,7 @@ import setlist_mail
 # Overridable so a second copy can run alongside one that's already holding
 # 9760 (a dev instance, or testing a new build) without a port clash.
 PORT = int(os.environ.get("GENIUS_SETLIST_PORT") or 9760)
-APP_VERSION = "1.15.7"
+APP_VERSION = "1.16.0"
 UPDATE_REPO = "vgmdrums/reaper-setlist-mobile"
 # The genius_bridge.lua in this build reports itself as this version (bridge_version in
 # genius_state.json). REAPER keeps running whatever copy of the script it loaded, so after
@@ -1093,9 +1093,6 @@ async def ws_endpoint(websocket: WebSocket, token: Optional[str] = None, device:
         _ws_sessions.pop(session_id, None)   # commands still in flight from this connection are now void
 
 # ── emailing the setlist (plain "def": signing in to Gmail takes a moment and must not hold up the live loop) ──
-class MailAccount(BaseModel):
-    sender: str = Field(max_length=200); password: str = Field(max_length=200)
-
 class SetlistEmail(BaseModel):
     to: str = Field(max_length=2000); subject: str = Field(max_length=300)
     html: str = Field(max_length=300_000); text: str = Field(max_length=100_000)
@@ -1110,19 +1107,36 @@ def _mail(what):
 def mail_status():
     return setlist_mail.status()
 
-@api.put("/setlist-mail/account", dependencies=[Depends(require_admin)])
-def mail_account(req: MailAccount):
-    return _mail(lambda: setlist_mail.set_account(req.sender, req.password))
+@api.post("/setlist-mail/google", dependencies=[Depends(require_admin)])
+def mail_google():
+    """Opens Google's sign-in page on this PC, whichever screen asked."""
+    address = _mail(lambda: setlist_mail.begin_sign_in(PORT))
+    if not webbrowser.open(address):
+        raise HTTPException(400, "Could not open a browser on the computer running the app.")
+    return {"opened": True}
 
-@api.delete("/setlist-mail/account", dependencies=[Depends(require_admin)])
-def mail_forget():
-    return _mail(setlist_mail.forget_account)
+@api.delete("/setlist-mail/google", dependencies=[Depends(require_admin)])
+def mail_sign_out():
+    return _mail(setlist_mail.sign_out)
 
 @api.post("/setlist-mail/send", dependencies=[Depends(require_admin)])
 def mail_send(req: SetlistEmail):
     return {"sent": _mail(lambda: setlist_mail.send(req.to, req.subject, req.html, req.text))}
 
 app.include_router(api)
+
+@app.get(setlist_mail.CALLBACK_PATH)
+def google_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Only this computer can finish a sign-in")
+    try:
+        title, text = "Signed in", f"The setlist can now be emailed from {setlist_mail.finish_sign_in(state, code, error)}."
+    except setlist_mail.MailError as e:
+        title, text = "Not signed in", str(e)
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Genius SetList</title>"
+        "<body style='font-family:Segoe UI,Arial,sans-serif;background:#0b0b0e;color:#eee;text-align:center;padding:80px 20px'>"
+        f"<h1>{html.escape(title)}</h1><p>{html.escape(text)}</p><p style='color:#888'>You can close this tab.</p>")
 audience.register(app, _valid_token)
 
 def _transport():
@@ -1209,7 +1223,7 @@ API_ROUTES = {"audience", "overlay", "audience-panel", "health", "projects", "re
               "play-selected", "results-winner", "link-current-project", "current-project-path", "recent-projects",
               "install-bridge", "tracks", "tts", "open-reaper", "setlists", "debug", "ws", "clients",
               "manifest.json", "icons", "sw.js", "midi-devices", "midi-reset", "midi",
-              "instructions", "config-status", "setlist-mail"}
+              "instructions", "config-status", "setlist-mail", "google"}
 
 class _HashedAssets(StaticFiles):
     """Everything under /static is named after its content (main.<hash>.js), so

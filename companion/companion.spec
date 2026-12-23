@@ -37,6 +37,12 @@ datas += [('static', 'static')]
 # machine's REAPER Scripts folder regardless of dev/frozen state.
 datas += [('genius_bridge.lua', '.')]
 
+# This app's registration with Google, for Sign in with Google (setlist_mail.py). Kept out of git.
+if os.path.isfile('google_client.json'):
+    datas += [('google_client.json', '.')]
+else:
+    print('\n*** WARNING: companion/google_client.json not found — this build cannot sign in to Google. ***\n')
+
 # Audience interaction: the OBS overlay and its control page (audience.py).
 datas += [('audience_ui', 'audience_ui')]
 
@@ -81,6 +87,7 @@ hiddenimports += [
     'anyio._backends._asyncio',
     'h11',
     'websockets',
+    'websockets.sync.client',
     'pystray',
     'pystray._win32',
     'PIL',
